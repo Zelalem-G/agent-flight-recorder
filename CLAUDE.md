@@ -14,7 +14,7 @@ We build one milestone at a time, each on its own branch (`feat/cN-<topic>`), me
 | Week | Milestone | Scope | Status |
 |------|-----------|-------|--------|
 | 1 | C0, C1 | Skeleton, CLI, YAML config, pass-through proxy, mock LLM | ✅ Done (on `main`) |
-| 2 | C2 | Record sessions to SQLite, `afr sessions` to list and inspect them | ✅ Done (`feat/c2-recording`) |
+| 2 | C2 | Record sessions to SQLite, `afr sessions` to list and inspect them | ✅ Done (merged to `main`) |
 | 3 | C3 | Strict replay mode: match on method + path + body hash. MVP complete | ⏳ Next |
 | 4 | C4 | Streaming record/replay with chunk timing | Planned |
 | 5 | C5 | Stats, postmortem diff report on replay mismatches | Planned |
