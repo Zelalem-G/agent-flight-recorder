@@ -1,0 +1,17 @@
+# Build output
+/bin/
+/dist/
+*.exe
+
+# Local config and recordings
+afr.yaml
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# Editors / OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,20 @@
+# Agent Flight Recorder example config.
+# Copy to afr.yaml and point your agent's base URL at the proxy, e.g.
+#   OPENAI_BASE_URL=http://127.0.0.1:8080/openai/v1
+#   ANTHROPIC_BASE_URL=http://127.0.0.1:8080/anthropic
+
+listen: 127.0.0.1:8080
+
+routes:
+  # Local mock LLM (run `afr mock`): no API key or cost.
+  - name: mock
+    prefix: /mock
+    upstream: http://127.0.0.1:9090
+
+  - name: openai
+    prefix: /openai
+    upstream: https://api.openai.com
+
+  - name: anthropic
+    prefix: /anthropic
+    upstream: https://api.anthropic.com
