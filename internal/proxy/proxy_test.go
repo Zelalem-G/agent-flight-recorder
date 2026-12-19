@@ -18,7 +18,7 @@ func quietLogger() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard
 
 func newProxy(t *testing.T, routes ...config.Route) *httptest.Server {
 	t.Helper()
-	p, err := New(routes, quietLogger())
+	p, err := New(routes, Options{Logger: quietLogger()})
 	if err != nil {
 		t.Fatal(err)
 	}

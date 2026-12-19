@@ -1,6 +1,7 @@
 // Command afr is the Agent Flight Recorder CLI.
 //
-//	afr record  -config afr.yaml   run the proxy and forward traffic upstream
+//	afr record  -config afr.yaml   run the proxy, forwarding and recording traffic
+//	afr sessions [show ID [SEQ]]   inspect recorded sessions
 //	afr replay  -config afr.yaml   serve saved responses (available from C3)
 //	afr mock    -addr :9090        run the mock LLM server for local development
 //	afr version                    print the version
@@ -22,7 +23,10 @@ import (
 	"github.com/agent-flight-recorder/afr/internal/config"
 	"github.com/agent-flight-recorder/afr/internal/mock"
 	"github.com/agent-flight-recorder/afr/internal/proxy"
+	"github.com/agent-flight-recorder/afr/internal/store"
 )
+
+const defaultDB = "afr.db"
 
 // version is overridden at build time with -ldflags "-X main.version=...".
 var version = "0.1.0-dev"
@@ -45,6 +49,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		err = cmdRecord(args[1:], logger)
 	case "replay":
 		err = cmdReplay(args[1:])
+	case "sessions":
+		err = cmdSessions(args[1:], stdout)
 	case "mock":
 		err = cmdMock(args[1:], logger)
 	case "version", "-v", "--version":
@@ -74,7 +80,8 @@ Usage:
   afr <command> [flags]
 
 Commands:
-  record    Run the proxy, forwarding requests to the configured upstreams
+  record    Run the proxy, forwarding requests upstream and recording them
+  sessions  List recorded sessions, or show one session's interactions
   replay    Serve recorded responses instead of calling upstreams (coming in C3)
   mock      Run a mock LLM server (OpenAI- and Anthropic-style endpoints)
   version   Print the version
@@ -87,6 +94,9 @@ func cmdRecord(args []string, logger *slog.Logger) error {
 	fs := flag.NewFlagSet("record", flag.ContinueOnError)
 	cfgPath := fs.String("config", "afr.yaml", "path to the YAML config file")
 	listen := fs.String("listen", "", "listen address (overrides the config file)")
+	dbPath := fs.String("db", defaultDB, "SQLite database to record into")
+	name := fs.String("session", "", "session name (default: session-<timestamp>)")
+	noRecord := fs.Bool("no-record", false, "forward traffic without recording it")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -99,7 +109,29 @@ func cmdRecord(args []string, logger *slog.Logger) error {
 		cfg.Listen = *listen
 	}
 
-	handler, err := proxy.New(cfg.Routes, logger)
+	opts := proxy.Options{Logger: logger}
+	var onShutdown func()
+	if !*noRecord {
+		st, err := store.Open(*dbPath)
+		if err != nil {
+			return err
+		}
+		defer st.Close()
+		sess, err := st.CreateSession(context.Background(), *name)
+		if err != nil {
+			return err
+		}
+		opts.Recorder = &store.SessionRecorder{Store: st, SessionID: sess.ID}
+		onShutdown = func() {
+			if err := st.EndSession(context.Background(), sess.ID); err != nil {
+				logger.Error("end session", "error", err)
+			}
+			logger.Info("session saved", "id", sess.ID, "name", sess.Name, "db", *dbPath)
+		}
+		logger.Info("recording", "session_id", sess.ID, "session", sess.Name, "db", *dbPath)
+	}
+
+	handler, err := proxy.New(cfg.Routes, opts)
 	if err != nil {
 		return err
 	}
@@ -107,8 +139,16 @@ func cmdRecord(args []string, logger *slog.Logger) error {
 	for _, r := range cfg.Routes {
 		logger.Info("route", "name", r.Name, "prefix", r.Prefix, "upstream", r.Upstream)
 	}
-	logger.Info("afr record listening", "addr", cfg.Listen, "mode", "pass-through")
-	return serve(cfg.Listen, handler, logger)
+	mode := "record"
+	if *noRecord {
+		mode = "pass-through"
+	}
+	logger.Info("afr record listening", "addr", cfg.Listen, "mode", mode)
+	err = serve(cfg.Listen, handler, logger)
+	if onShutdown != nil {
+		onShutdown()
+	}
+	return err
 }
 
 func cmdReplay(args []string) error {
@@ -133,7 +173,13 @@ func cmdMock(args []string, logger *slog.Logger) error {
 	return serve(*addr, srv, logger)
 }
 
-// serve runs an HTTP server until SIGINT/SIGTERM, then shuts down gracefully.
+// stopContext is done when the process should shut down. Tests replace it.
+var stopContext = func() (context.Context, context.CancelFunc) {
+	return signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+}
+
+// serve runs an HTTP server until SIGINT/SIGTERM, then shuts down gracefully,
+// letting in-flight requests (and their recordings) finish.
 // There is deliberately no WriteTimeout: streamed LLM responses can be long.
 func serve(addr string, h http.Handler, logger *slog.Logger) error {
 	srv := &http.Server{
@@ -142,7 +188,7 @@ func serve(addr string, h http.Handler, logger *slog.Logger) error {
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := stopContext()
 	defer stop()
 
 	errCh := make(chan error, 1)
