@@ -263,6 +263,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	req = req.WithContext(context.WithValue(req.Context(), exchangeKey{}, ex))
 	sw.capture = &bytes.Buffer{}
 	sw.captureLimit = p.maxResp
+	sw.start = start
 
 	// Record in a deferred call so it also runs when ReverseProxy aborts the
 	// exchange by panicking with http.ErrAbortHandler (the upstream or the
@@ -362,7 +363,9 @@ func (p *Proxy) record(r *route, req *http.Request, sw *statusWriter, ex *exchan
 		Status:           sw.status,
 		ResponseHeaders:  p.redactor.Headers(sw.Header().Clone()),
 		ResponseBody:     sw.capture.Bytes(),
-		Streamed:         strings.HasPrefix(sw.Header().Get("Content-Type"), "text/event-stream"),
+		Streamed:         isEventStream(sw.Header()),
+		TTFBMs:           sw.ttfbMs(),
+		Chunks:           sw.chunks,
 		Complete:         len(reasons) == 0,
 		IncompleteReason: strings.Join(reasons, ","),
 		StartedAt:        start,
@@ -426,9 +429,14 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
+func isEventStream(h http.Header) bool {
+	return strings.HasPrefix(h.Get("Content-Type"), "text/event-stream")
+}
+
 // statusWriter records the final status code and byte count for logging
 // and, when capture is set, a copy of the response body up to captureLimit
-// bytes. It keeps streaming working: Flush passes through, and Unwrap lets
+// bytes, the time of its first byte and, for an event stream, one chunk per
+// Write. It keeps streaming working: Flush passes through, and Unwrap lets
 // http.ResponseController reach the underlying writer.
 type statusWriter struct {
 	http.ResponseWriter
@@ -440,6 +448,20 @@ type statusWriter struct {
 	capture      *bytes.Buffer
 	captureLimit int64
 	truncated    bool // the body went past captureLimit
+
+	start     time.Time // when the request started
+	firstByte time.Time // zero until the first body byte is written
+	streaming bool      // decided at the first byte: Content-Type is text/event-stream
+	chunks    []store.Chunk
+}
+
+// ttfbMs is the time from the request starting to the first body byte, or -1
+// if no body was written.
+func (w *statusWriter) ttfbMs() int64 {
+	if w.firstByte.IsZero() {
+		return -1
+	}
+	return w.firstByte.Sub(w.start).Milliseconds()
 }
 
 func (w *statusWriter) WriteHeader(code int) {
@@ -461,14 +483,28 @@ func (w *statusWriter) Write(b []byte) (int, error) {
 	if err != nil && w.writeErr == nil {
 		w.writeErr = err
 	}
-	if w.capture != nil && !w.truncated {
-		room := w.captureLimit - int64(w.capture.Len())
-		if int64(n) > room {
-			w.capture.Write(b[:room])
-			w.truncated = true
-		} else {
-			w.capture.Write(b[:n])
+	if w.capture != nil && !w.truncated && n > 0 {
+		now := time.Now()
+		if w.firstByte.IsZero() {
+			w.firstByte = now
+			w.streaming = isEventStream(w.Header())
 		}
+		// One chunk per write the upstream made (as ReverseProxy relays it),
+		// covering only the captured bytes, so chunks always tile the
+		// recorded body. Capture, and so chunking, stops at the size limit.
+		kept := int64(n)
+		if room := w.captureLimit - int64(w.capture.Len()); kept > room {
+			kept = room
+			w.truncated = true
+		}
+		if w.streaming && kept > 0 {
+			w.chunks = append(w.chunks, store.Chunk{
+				OffsetMs:   now.Sub(w.firstByte).Milliseconds(),
+				ByteOffset: int64(w.capture.Len()),
+				ByteLen:    kept,
+			})
+		}
+		w.capture.Write(b[:kept])
 	}
 	return n, err
 }

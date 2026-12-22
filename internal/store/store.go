@@ -24,7 +24,7 @@ import (
 )
 
 // SchemaVersion is stored in PRAGMA user_version. It equals len(migrations).
-const SchemaVersion = 2
+const SchemaVersion = 3
 
 // ErrNotFound is returned when a session or interaction does not exist.
 var ErrNotFound = errors.New("not found")
@@ -79,6 +79,23 @@ DROP INDEX interactions_match;
 CREATE INDEX interactions_fingerprint ON interactions (session_id, fingerprint, seq);
 `
 
+// schemaV3 adds stream chunk timing. A chunk is one write the upstream made
+// while streaming, stored as a byte range into response_body (the bytes are
+// not copied). ttfb_ms is -1 when there was no body, and for rows recorded
+// before v3: nothing is backfilled.
+const schemaV3 = `
+CREATE TABLE stream_chunks (
+	interaction_id INTEGER NOT NULL REFERENCES interactions(id) ON DELETE CASCADE,
+	idx            INTEGER NOT NULL,
+	offset_ms      INTEGER NOT NULL,
+	byte_offset    INTEGER NOT NULL,
+	byte_len       INTEGER NOT NULL,
+	UNIQUE (interaction_id, idx)
+);
+
+ALTER TABLE interactions ADD COLUMN ttfb_ms INTEGER NOT NULL DEFAULT -1;
+`
+
 // migrations[i] upgrades a database from version i to version i+1.
 var migrations = []func(ctx context.Context, tx *sql.Tx) error{
 	func(ctx context.Context, tx *sql.Tx) error { // v0 -> v1
@@ -86,6 +103,10 @@ var migrations = []func(ctx context.Context, tx *sql.Tx) error{
 		return err
 	},
 	migrateV1toV2,
+	func(ctx context.Context, tx *sql.Tx) error { // v2 -> v3
+		_, err := tx.ExecContext(ctx, schemaV3)
+		return err
+	},
 }
 
 func migrateV1toV2(ctx context.Context, tx *sql.Tx) error {
@@ -340,9 +361,52 @@ type Interaction struct {
 
 	StartedAt time.Time
 	Duration  time.Duration
+	// TTFBMs is the time from the request starting to the first response
+	// byte, in ms; -1 when there was no body (or it was recorded before v3).
+	TTFBMs int64
+
+	// Chunks are the writes of a streamed response, in order. They tile
+	// ResponseBody exactly (see ValidateChunks). Empty for non-streamed
+	// responses and for streams recorded before v3. Loaded by GetInteraction
+	// and Chunks only.
+	Chunks []Chunk
 }
 
-// RecordInteraction saves an interaction.
+// Chunk is one write of a streamed response: ResponseBody[ByteOffset :
+// ByteOffset+ByteLen], written OffsetMs after the first byte of the body.
+type Chunk struct {
+	OffsetMs   int64
+	ByteOffset int64
+	ByteLen    int64
+}
+
+// ValidateChunks checks that chunks cover a body of bodyLen bytes exactly,
+// in order, with no gaps, overlaps or empty chunks, and that their times
+// never go backwards. No chunks at all is valid.
+func ValidateChunks(chunks []Chunk, bodyLen int) error {
+	if len(chunks) == 0 {
+		return nil
+	}
+	var next, last int64
+	for i, c := range chunks {
+		switch {
+		case c.ByteOffset != next:
+			return fmt.Errorf("chunk %d starts at byte %d, want %d", i, c.ByteOffset, next)
+		case c.ByteLen <= 0:
+			return fmt.Errorf("chunk %d is empty", i)
+		case c.OffsetMs < last || c.OffsetMs < 0:
+			return fmt.Errorf("chunk %d at %d ms is earlier than the one before it", i, c.OffsetMs)
+		}
+		next += c.ByteLen
+		last = c.OffsetMs
+	}
+	if next != int64(bodyLen) {
+		return fmt.Errorf("chunks cover %d bytes, body has %d", next, bodyLen)
+	}
+	return nil
+}
+
+// RecordInteraction saves an interaction and its chunks in one transaction.
 func (s *Store) RecordInteraction(ctx context.Context, ix *Interaction) error {
 	reqH, err := json.Marshal(ix.RequestHeaders)
 	if err != nil {
@@ -352,23 +416,64 @@ func (s *Store) RecordInteraction(ctx context.Context, ix *Interaction) error {
 	if err != nil {
 		return err
 	}
-	res, err := s.db.ExecContext(ctx, `
+	if err := ValidateChunks(ix.Chunks, len(ix.ResponseBody)); err != nil {
+		return fmt.Errorf("record interaction: %w", err)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("record interaction: %w", err)
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `
 		INSERT INTO interactions (
 			session_id, seq, route, method, path, query, upstream_url,
 			request_headers, request_body, body_hash, fingerprint,
 			status, response_headers, response_body, streamed, error,
-			complete, incomplete_reason, started_at, duration_ms
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			complete, incomplete_reason, started_at, duration_ms, ttfb_ms
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		ix.SessionID, ix.Seq, ix.Route, ix.Method, ix.Path, ix.Query, ix.UpstreamURL,
 		string(reqH), ix.RequestBody, ix.BodyHash, ix.Fingerprint,
 		ix.Status, string(respH), ix.ResponseBody, ix.Streamed, ix.Error,
-		ix.Complete, ix.IncompleteReason, formatTime(ix.StartedAt), ix.Duration.Milliseconds(),
+		ix.Complete, ix.IncompleteReason, formatTime(ix.StartedAt), ix.Duration.Milliseconds(), ix.TTFBMs,
 	)
 	if err != nil {
 		return fmt.Errorf("record interaction: %w", err)
 	}
-	ix.ID, err = res.LastInsertId()
-	return err
+	id, err := res.LastInsertId()
+	if err != nil {
+		return err
+	}
+	for i, c := range ix.Chunks {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO stream_chunks (interaction_id, idx, offset_ms, byte_offset, byte_len) VALUES (?, ?, ?, ?, ?)`,
+			id, i, c.OffsetMs, c.ByteOffset, c.ByteLen); err != nil {
+			return fmt.Errorf("record chunk %d: %w", i, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("record interaction: %w", err)
+	}
+	ix.ID = id
+	return nil
+}
+
+// Chunks returns the stream chunks of one interaction, in order.
+func (s *Store) Chunks(ctx context.Context, interactionID int64) ([]Chunk, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT offset_ms, byte_offset, byte_len FROM stream_chunks WHERE interaction_id = ? ORDER BY idx`, interactionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Chunk
+	for rows.Next() {
+		var c Chunk
+		if err := rows.Scan(&c.OffsetMs, &c.ByteOffset, &c.ByteLen); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
 }
 
 // SessionRecorder records interactions into one session and counts the
@@ -409,7 +514,7 @@ func (r *SessionRecorder) End(ctx context.Context) error {
 
 const interactionCols = `id, session_id, seq, route, method, path, query, upstream_url,
 	request_headers, request_body, body_hash, fingerprint, status, response_headers, response_body,
-	streamed, error, complete, incomplete_reason, started_at, duration_ms`
+	streamed, error, complete, incomplete_reason, started_at, duration_ms, ttfb_ms`
 
 // ListInteractions returns a session's interactions in arrival order.
 func (s *Store) ListInteractions(ctx context.Context, sessionID int64) ([]Interaction, error) {
@@ -430,7 +535,8 @@ func (s *Store) ListInteractions(ctx context.Context, sessionID int64) ([]Intera
 	return out, rows.Err()
 }
 
-// GetInteraction returns one interaction by session and sequence number.
+// GetInteraction returns one interaction by session and sequence number,
+// with its chunks.
 func (s *Store) GetInteraction(ctx context.Context, sessionID int64, seq int) (*Interaction, error) {
 	row := s.db.QueryRowContext(ctx,
 		`SELECT `+interactionCols+` FROM interactions WHERE session_id = ? AND seq = ?`, sessionID, seq)
@@ -438,7 +544,13 @@ func (s *Store) GetInteraction(ctx context.Context, sessionID int64, seq int) (*
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("session %d interaction #%d: %w", sessionID, seq, ErrNotFound)
 	}
-	return ix, err
+	if err != nil {
+		return nil, err
+	}
+	if ix.Chunks, err = s.Chunks(ctx, ix.ID); err != nil {
+		return nil, err
+	}
+	return ix, nil
 }
 
 type scanner interface{ Scan(dest ...any) error }
@@ -449,7 +561,7 @@ func scanInteraction(r scanner) (*Interaction, error) {
 	var durMS int64
 	err := r.Scan(&ix.ID, &ix.SessionID, &ix.Seq, &ix.Route, &ix.Method, &ix.Path, &ix.Query,
 		&ix.UpstreamURL, &reqH, &ix.RequestBody, &ix.BodyHash, &ix.Fingerprint, &ix.Status, &respH,
-		&ix.ResponseBody, &ix.Streamed, &ix.Error, &ix.Complete, &ix.IncompleteReason, &started, &durMS)
+		&ix.ResponseBody, &ix.Streamed, &ix.Error, &ix.Complete, &ix.IncompleteReason, &started, &durMS, &ix.TTFBMs)
 	if err != nil {
 		return nil, err
 	}

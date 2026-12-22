@@ -50,8 +50,8 @@ func TestMigrateV1ToV2(t *testing.T) {
 	ctx := context.Background()
 
 	var v int
-	if err := st.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&v); err != nil || v != 2 {
-		t.Fatalf("version = %d, %v; want 2", v, err)
+	if err := st.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&v); err != nil || v != SchemaVersion {
+		t.Fatalf("version = %d, %v; want %d", v, err, SchemaVersion)
 	}
 
 	sess, err := st.GetSession(ctx, 1)
@@ -108,8 +108,5 @@ func TestMigrateFreshDatabaseReachesCurrentVersion(t *testing.T) {
 	var v int
 	if err := st.db.QueryRow("PRAGMA user_version").Scan(&v); err != nil || v != SchemaVersion {
 		t.Fatalf("version = %d, %v", v, err)
-	}
-	if SchemaVersion != 2 {
-		t.Fatalf("SchemaVersion = %d, want 2", SchemaVersion)
 	}
 }
