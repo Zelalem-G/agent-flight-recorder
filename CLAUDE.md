@@ -63,4 +63,4 @@ Local run: `afr mock` (:9090), `afr record -session NAME` (:8080, send to `/mock
 
 - Module: `github.com/Zelalem-G/agent-flight-recorder`; remote `origin` on GitHub (user pushes).
 - Dev machine: Windows, `windows/386` Go, no `-race` locally. Git Bash `kill` skips graceful shutdown; use the in-process tests.
-- `.gitattributes` forces LF. Commit messages: `CN: ...` then a short bullet summary.
+- `.gitattributes` forces LF. Commit messages: `CN: ...` then a short bullet summary. No attribution trailer (no `Co-Authored-By`); see `.claude/settings.json`.
