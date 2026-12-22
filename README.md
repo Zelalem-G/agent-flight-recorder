@@ -160,3 +160,7 @@ go test ./...   # CI also runs go test -race ./...
 - [x] C4: streaming record/replay with chunk timing
 - [ ] C5: stats and diff reports
 - [ ] C6/C7: Python demo agent, docs
+
+## License
+
+MIT. See [LICENSE](LICENSE).
