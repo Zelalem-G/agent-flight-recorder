@@ -27,7 +27,12 @@ func cmdReplay(args []string, stdout io.Writer, logger *slog.Logger) error {
 	dbPath := fset.String("db", defaultDB, "SQLite database to read (never written)")
 	cfgPath := fset.String("config", "afr.yaml", "YAML config: only listen, redact and limits are used")
 	listen := fset.String("listen", "", "listen address (overrides the config file)")
+	timingFlag := fset.String("timing", "fast", "streamed responses: fast (whole body at once) or original (recorded chunk pacing)")
 	if err := fset.Parse(args); err != nil {
+		return err
+	}
+	timing, err := replay.ParseTiming(*timingFlag)
+	if err != nil {
 		return err
 	}
 	if fset.NArg() > 0 {
@@ -63,6 +68,7 @@ func cmdReplay(args []string, stdout io.Writer, logger *slog.Logger) error {
 		Logger:              logger.With("session_id", sess.ID),
 		SecretQueryParams:   cfg.Redact.QueryParams,
 		MaxRequestBodyBytes: cfg.Limits.MaxRequestBodyBytes,
+		Timing:              timing,
 	})
 	if err != nil {
 		return err
@@ -81,7 +87,7 @@ func cmdReplay(args []string, stdout io.Writer, logger *slog.Logger) error {
 	logger.Info("the upstreams in the config are ignored in replay mode; no request is forwarded",
 		"routes", len(cfg.Routes))
 	logger.Info("afr replay listening", "addr", ln.Addr().String(), "session_id", sess.ID, "session", sess.Name,
-		"replayable", h.Interactions(), "skipped_incomplete", sess.Requests-h.Interactions(), "db", *dbPath)
+		"replayable", h.Interactions(), "timing", timing, "skipped_incomplete", sess.Requests-h.Interactions(), "db", *dbPath)
 
 	serveErr := serve(ln, h, logger)
 

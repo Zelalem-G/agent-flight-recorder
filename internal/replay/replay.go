@@ -45,6 +45,29 @@ type Options struct {
 	// MaxRequestBodyBytes: a larger request body has no fingerprint and is
 	// a miss. 0 means DefaultMaxBodyBytes.
 	MaxRequestBodyBytes int64
+	// Timing says how streamed bodies are paced. "" means TimingFast.
+	Timing Timing
+}
+
+// Timing is how a streamed recording is written back.
+type Timing string
+
+const (
+	// TimingFast writes the whole body at once.
+	TimingFast Timing = "fast"
+	// TimingOriginal writes each recorded chunk at its recorded offset from
+	// the first byte, flushing after each, so the client sees the pacing it
+	// saw live. The wait before the first byte is not reproduced.
+	TimingOriginal Timing = "original"
+)
+
+// ParseTiming accepts exactly "fast" or "original".
+func ParseTiming(s string) (Timing, error) {
+	switch t := Timing(s); t {
+	case TimingFast, TimingOriginal:
+		return t, nil
+	}
+	return "", fmt.Errorf("invalid timing %q: use fast or original", s)
 }
 
 // Stats summarizes a replay run. Health checks are not counted.
@@ -63,6 +86,9 @@ type Handler struct {
 	sessionID int64
 	redactor  *redact.Redactor
 	maxReq    int64
+	timing    Timing
+
+	noChunksOnce sync.Once // logs the first streamed recording without chunk timing
 
 	mu      sync.Mutex         // guards claimed
 	index   map[string][]int64 // fingerprint -> interaction IDs in seq order; read-only after New
@@ -76,6 +102,13 @@ type Handler struct {
 // New loads the session's replay index: fingerprints and interaction IDs
 // only. Bodies are read from the store on each hit.
 func New(ctx context.Context, db *store.Store, sessionID int64, opts Options) (*Handler, error) {
+	timing := opts.Timing
+	if timing == "" {
+		timing = TimingFast
+	}
+	if _, err := ParseTiming(string(timing)); err != nil {
+		return nil, err
+	}
 	idx, err := db.ReplayIndex(ctx, sessionID)
 	if err != nil {
 		return nil, fmt.Errorf("load replay index: %w", err)
@@ -86,6 +119,7 @@ func New(ctx context.Context, db *store.Store, sessionID int64, opts Options) (*
 		sessionID: sessionID,
 		redactor:  redact.New(nil, opts.SecretQueryParams),
 		maxReq:    opts.MaxRequestBodyBytes,
+		timing:    timing,
 		index:     idx,
 		claimed:   map[string]int{},
 	}
@@ -186,6 +220,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	if err == nil && (!ix.Complete || ix.Fingerprint != fp) {
 		err = fmt.Errorf("interaction %d is no longer a complete recording with this fingerprint", id)
 	}
+	paced := err == nil && h.timing == TimingOriginal && ix.Streamed
+	if paced {
+		if ix.Chunks, err = h.db.Chunks(req.Context(), ix.ID); err == nil {
+			err = store.ValidateChunks(ix.Chunks, len(ix.ResponseBody))
+		}
+	}
 	if err != nil {
 		// Never a 5xx: an SDK would retry and claim the next occurrence.
 		h.misses.Add(1)
@@ -197,9 +237,58 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 
 	h.hits.Add(1)
-	writeRecorded(w, ix)
-	h.logger.Info("replayed", "method", req.Method, "path", path, "status", ix.Status,
-		"seq", ix.Seq, "result", "hit", "duration", time.Since(start).Round(time.Millisecond))
+	if paced && len(ix.Chunks) == 0 {
+		h.noChunksOnce.Do(func() {
+			h.logger.Info("streamed recording has no chunk timing (recorded before schema v3): replayed as one chunk at offset 0; logged once",
+				"seq", ix.Seq)
+		})
+	}
+	writeHead(w, ix)
+	completed := true
+	if paced && len(ix.Chunks) > 0 {
+		completed = writePaced(req.Context(), w, ix)
+	} else {
+		_, _ = w.Write(ix.ResponseBody)
+		if ix.Streamed {
+			_ = http.NewResponseController(w).Flush()
+		}
+	}
+	attrs := []any{"method", req.Method, "path", path, "status", ix.Status,
+		"seq", ix.Seq, "result", "hit", "duration", time.Since(start).Round(time.Millisecond)}
+	if !completed {
+		h.logger.Warn("replay cut short: the client went away", attrs...)
+		return
+	}
+	h.logger.Info("replayed", attrs...)
+}
+
+// writePaced writes each chunk at its recorded offset from the first one,
+// flushing after each. It stops, returning false, as soon as the client is
+// gone: it never sleeps through the remaining chunks.
+func writePaced(ctx context.Context, w http.ResponseWriter, ix *store.Interaction) bool {
+	rc := http.NewResponseController(w)
+	begin := time.Now()
+	for _, c := range ix.Chunks {
+		if wait := time.Until(begin.Add(time.Duration(c.OffsetMs) * time.Millisecond)); wait > 0 {
+			t := time.NewTimer(wait)
+			select {
+			case <-ctx.Done():
+				t.Stop()
+				return false
+			case <-t.C:
+			}
+		}
+		if ctx.Err() != nil {
+			return false
+		}
+		if _, err := w.Write(ix.ResponseBody[c.ByteOffset : c.ByteOffset+c.ByteLen]); err != nil {
+			return false
+		}
+		if err := rc.Flush(); err != nil {
+			return false
+		}
+	}
+	return true
 }
 
 // claim hands out the next unused recording for fp. used is how many
@@ -248,8 +337,8 @@ var hopByHop = []string{
 	"Proxy-Authorization", "Te", "Trailer", "Transfer-Encoding", "Upgrade",
 }
 
-// writeRecorded sends the recorded status, headers and body.
-func writeRecorded(w http.ResponseWriter, ix *store.Interaction) {
+// writeHead sends the recorded status and headers.
+func writeHead(w http.ResponseWriter, ix *store.Interaction) {
 	hdr := w.Header()
 	for k, vs := range ix.ResponseHeaders {
 		hdr[k] = append([]string(nil), vs...)
@@ -275,11 +364,6 @@ func writeRecorded(w http.ResponseWriter, ix *store.Interaction) {
 	hdr.Set(HeaderReplay, "hit")
 
 	w.WriteHeader(ix.Status)
-	_, _ = w.Write(ix.ResponseBody)
-	if ix.Streamed {
-		// Written in one piece; chunk timing is milestone C4.
-		_ = http.NewResponseController(w).Flush()
-	}
 }
 
 func errorBody(typ, msg string) map[string]any {

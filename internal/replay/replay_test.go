@@ -29,6 +29,7 @@ type rec struct {
 	respBody                string
 	streamed                bool
 	complete                bool
+	chunks                  []store.Chunk
 }
 
 func ok(method, target, reqBody, respBody string) rec {
@@ -64,6 +65,7 @@ func seed(t *testing.T, recs ...rec) (*store.Store, int64) {
 			Fingerprint: match.Fingerprint(r.method, u.EscapedPath(), query, []byte(r.reqBody)),
 			Status:      r.status, ResponseHeaders: r.headers, ResponseBody: []byte(r.respBody),
 			Streamed: r.streamed, Complete: r.complete, StartedAt: time.Now(),
+			TTFBMs: -1, Chunks: r.chunks,
 		}
 		if !r.complete {
 			ix.IncompleteReason = "upstream_disconnected"
