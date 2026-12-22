@@ -177,6 +177,17 @@ func showInteraction(ctx context.Context, st *store.Store, w io.Writer, id int64
 	fmt.Fprintf(w, "#%d %s %s -> %s\n", ix.Seq, ix.Method, path, ix.UpstreamURL)
 	fmt.Fprintf(w, "route: %s  started: %s  duration: %s  streamed: %t\n",
 		ix.Route, ix.StartedAt.Local().Format("2006-01-02 15:04:05.000"), ix.Duration, ix.Streamed)
+	if ix.Streamed {
+		if n := len(ix.Chunks); n > 0 {
+			span := time.Duration(ix.Chunks[n-1].OffsetMs) * time.Millisecond
+			fmt.Fprintf(w, "stream: %d chunks, time to first byte %s, span %s\n",
+				n, time.Duration(ix.TTFBMs)*time.Millisecond, span)
+		} else if len(ix.ResponseBody) == 0 {
+			fmt.Fprintln(w, "stream: no body")
+		} else {
+			fmt.Fprintln(w, "stream: no chunk timing (recorded before schema v3)")
+		}
+	}
 	fmt.Fprintf(w, "body hash: %s\n", ix.BodyHash)
 	fmt.Fprintf(w, "fingerprint: %s\n", ix.Fingerprint)
 	if ix.Complete {
