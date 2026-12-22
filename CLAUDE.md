@@ -8,8 +8,7 @@ One milestone per branch (`feat/cN-<topic>`), merged to `main` when done. Commit
 
 | Milestone | Scope | Status |
 |---|---|---|
-| C0-C3 | Proxy, mock, recording, `afr sessions`, strict replay | Done (`main`) |
-| C4 | Stream chunk timing, `replay -timing` (`feat/c4-streaming`) | Done |
+| C0-C4 | Proxy, mock, recording, `afr sessions`, strict replay, chunk timing | Done (`main`) |
 | C5 | Stats, divergence report (which JSON field), `afr diff A B` | Next |
 | C6-C7 | Python demo agent, docs | Planned |
 | Later | Read-only REST API; JSON paths to ignore in matching | Planned |
