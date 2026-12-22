@@ -12,18 +12,25 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	_ "modernc.org/sqlite" // pure-Go driver: no cgo, builds anywhere Go does
+
+	"github.com/agent-flight-recorder/afr/internal/match"
+	"github.com/agent-flight-recorder/afr/internal/redact"
 )
 
-// SchemaVersion is stored in PRAGMA user_version.
-const SchemaVersion = 1
+// SchemaVersion is stored in PRAGMA user_version. It equals len(migrations).
+const SchemaVersion = 2
 
 // ErrNotFound is returned when a session or interaction does not exist.
 var ErrNotFound = errors.New("not found")
 
+// schemaV1 is the C2 schema. Never edit it: change the schema by adding a
+// migration step instead.
 const schemaV1 = `
 CREATE TABLE sessions (
 	id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -57,6 +64,78 @@ CREATE TABLE interactions (
 CREATE INDEX interactions_match ON interactions (session_id, method, path, body_hash);
 `
 
+// schemaV2 adds completeness tracking, the replay fingerprint and the count
+// of interactions that could not be saved. It replaces the lookup index with
+// one on the fingerprint (seq orders repeated identical requests).
+const schemaV2 = `
+ALTER TABLE interactions ADD COLUMN complete          INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE interactions ADD COLUMN incomplete_reason TEXT    NOT NULL DEFAULT '';
+ALTER TABLE interactions ADD COLUMN fingerprint       TEXT    NOT NULL DEFAULT '';
+ALTER TABLE sessions     ADD COLUMN record_failures   INTEGER NOT NULL DEFAULT 0;
+
+UPDATE interactions SET complete = 0, incomplete_reason = 'upstream_error' WHERE error <> '';
+
+DROP INDEX interactions_match;
+CREATE INDEX interactions_fingerprint ON interactions (session_id, fingerprint, seq);
+`
+
+// migrations[i] upgrades a database from version i to version i+1.
+var migrations = []func(ctx context.Context, tx *sql.Tx) error{
+	func(ctx context.Context, tx *sql.Tx) error { // v0 -> v1
+		_, err := tx.ExecContext(ctx, schemaV1)
+		return err
+	},
+	migrateV1toV2,
+}
+
+func migrateV1toV2(ctx context.Context, tx *sql.Tx) error {
+	if _, err := tx.ExecContext(ctx, schemaV2); err != nil {
+		return err
+	}
+	// Backfill from the stored columns. v1 stored the decoded path, so it is
+	// converted to its escaped form (identical for ordinary paths); queries
+	// and upstream URLs are re-redacted with the current default list, which
+	// gained "appid" in v2.
+	rows, err := tx.QueryContext(ctx, `SELECT id, method, path, query, upstream_url, request_body FROM interactions`)
+	if err != nil {
+		return err
+	}
+	type row struct {
+		id                               int64
+		method, path, query, upstreamURL string
+		body                             []byte
+	}
+	var all []row
+	for rows.Next() {
+		var r row
+		if err := rows.Scan(&r.id, &r.method, &r.path, &r.query, &r.upstreamURL, &r.body); err != nil {
+			rows.Close()
+			return err
+		}
+		all = append(all, r)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, r := range all {
+		path := (&url.URL{Path: r.path}).EscapedPath()
+		query := match.CanonicalQuery(redact.Default.Query(r.query))
+		upstream := r.upstreamURL
+		if u, err := url.Parse(upstream); err == nil && u.RawQuery != "" {
+			u.RawQuery = match.CanonicalQuery(redact.Default.Query(u.RawQuery))
+			upstream = u.String()
+		}
+		fp := match.Fingerprint(r.method, path, query, r.body)
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE interactions SET path = ?, query = ?, upstream_url = ?, fingerprint = ? WHERE id = ?`,
+			path, query, upstream, fp, r.id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // Store is a handle to an AFR database.
 type Store struct {
 	db *sql.DB
@@ -64,6 +143,18 @@ type Store struct {
 
 // Open opens (creating if needed) the database at path and applies the schema.
 func Open(path string) (*Store, error) {
+	db, err := openDB(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := migrateTo(context.Background(), db, SchemaVersion); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return &Store{db: db}, nil
+}
+
+func openDB(path string) (*sql.DB, error) {
 	// WAL lets `afr sessions` read while `afr record` writes; busy_timeout
 	// waits for locks instead of failing immediately.
 	dsn := "file:" + path + "?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)"
@@ -77,38 +168,41 @@ func Open(path string) (*Store, error) {
 	// SQLite allows one writer at a time. A single connection serializes
 	// writes in-process and keeps :memory: databases on one connection.
 	db.SetMaxOpenConns(1)
-
-	s := &Store{db: db}
-	if err := s.migrate(context.Background()); err != nil {
-		db.Close()
-		return nil, err
-	}
-	return s, nil
+	return db, nil
 }
 
 // Close closes the database.
 func (s *Store) Close() error { return s.db.Close() }
 
-func (s *Store) migrate(ctx context.Context) error {
+// migrateTo applies migration steps in order, from the database's current
+// version up to target. Each step runs in its own transaction together with
+// its version bump, so a failure leaves the database at the last good version.
+func migrateTo(ctx context.Context, db *sql.DB, target int) error {
 	var v int
-	if err := s.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&v); err != nil {
+	if err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&v); err != nil {
 		return fmt.Errorf("read schema version: %w", err)
 	}
-	switch {
-	case v == SchemaVersion:
-		return nil
-	case v > SchemaVersion:
+	if v > len(migrations) {
 		return fmt.Errorf("database schema v%d is newer than this afr (v%d); upgrade afr", v, SchemaVersion)
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	for ; v < target; v++ {
+		if err := applyStep(ctx, db, v); err != nil {
+			return fmt.Errorf("migrate schema v%d to v%d: %w", v, v+1, err)
+		}
+	}
+	return nil
+}
+
+func applyStep(ctx context.Context, db *sql.DB, from int) error {
+	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, schemaV1); err != nil {
-		return fmt.Errorf("create schema: %w", err)
+	if err := migrations[from](ctx, tx); err != nil {
+		return err
 	}
-	if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", SchemaVersion)); err != nil {
+	if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", from+1)); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -127,6 +221,10 @@ type Session struct {
 	Requests     int
 	Errors       int       // interactions with a transport error or status >= 400
 	LastActivity time.Time // start of the last interaction, or StartedAt if none
+
+	// RecordFailures counts interactions that were proxied but could not be
+	// saved. Non-zero means the session is missing recordings.
+	RecordFailures int
 }
 
 // CreateSession starts a new session. An empty name gets a timestamped default.
@@ -173,7 +271,7 @@ func (s *Store) GetSession(ctx context.Context, id int64) (*Session, error) {
 
 func (s *Store) querySessions(ctx context.Context, where string, args []any) ([]Session, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT s.id, s.name, s.started_at, s.ended_at,
+		SELECT s.id, s.name, s.started_at, s.ended_at, s.record_failures,
 		       COUNT(i.id),
 		       COALESCE(SUM(CASE WHEN i.error <> '' OR i.status >= 400 THEN 1 ELSE 0 END), 0),
 		       COALESCE(MAX(i.started_at), s.started_at)
@@ -193,7 +291,7 @@ func (s *Store) querySessions(ctx context.Context, where string, args []any) ([]
 		var started string
 		var ended sql.NullString
 		var last string
-		if err := rows.Scan(&ss.ID, &ss.Name, &started, &ended, &ss.Requests, &ss.Errors, &last); err != nil {
+		if err := rows.Scan(&ss.ID, &ss.Name, &started, &ended, &ss.RecordFailures, &ss.Requests, &ss.Errors, &last); err != nil {
 			return nil, err
 		}
 		ss.StartedAt = parseTime(started)
@@ -222,14 +320,23 @@ type Interaction struct {
 	UpstreamURL string
 
 	RequestHeaders http.Header
-	RequestBody    []byte
+	RequestBody    []byte // may be cut short; see Complete
 	BodyHash       string
+	// Fingerprint is the replay match key (match.Fingerprint). It is empty
+	// when the request body was truncated, and lookups must never match "".
+	Fingerprint string
 
 	Status          int
 	ResponseHeaders http.Header
 	ResponseBody    []byte
 	Streamed        bool
 	Error           string // transport error, if the upstream call failed
+
+	// Complete is false when the exchange was cut short (interrupted,
+	// truncated by a size limit, or failed upstream). Replay must never
+	// serve an incomplete interaction.
+	Complete         bool
+	IncompleteReason string
 
 	StartedAt time.Time
 	Duration  time.Duration
@@ -248,14 +355,14 @@ func (s *Store) RecordInteraction(ctx context.Context, ix *Interaction) error {
 	res, err := s.db.ExecContext(ctx, `
 		INSERT INTO interactions (
 			session_id, seq, route, method, path, query, upstream_url,
-			request_headers, request_body, body_hash,
+			request_headers, request_body, body_hash, fingerprint,
 			status, response_headers, response_body, streamed, error,
-			started_at, duration_ms
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			complete, incomplete_reason, started_at, duration_ms
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		ix.SessionID, ix.Seq, ix.Route, ix.Method, ix.Path, ix.Query, ix.UpstreamURL,
-		string(reqH), ix.RequestBody, ix.BodyHash,
+		string(reqH), ix.RequestBody, ix.BodyHash, ix.Fingerprint,
 		ix.Status, string(respH), ix.ResponseBody, ix.Streamed, ix.Error,
-		formatTime(ix.StartedAt), ix.Duration.Milliseconds(),
+		ix.Complete, ix.IncompleteReason, formatTime(ix.StartedAt), ix.Duration.Milliseconds(),
 	)
 	if err != nil {
 		return fmt.Errorf("record interaction: %w", err)
@@ -264,21 +371,45 @@ func (s *Store) RecordInteraction(ctx context.Context, ix *Interaction) error {
 	return err
 }
 
-// SessionRecorder records interactions into one session.
+// SessionRecorder records interactions into one session and counts the
+// ones it fails to save.
 type SessionRecorder struct {
 	Store     *Store
 	SessionID int64
+
+	failures atomic.Int64
 }
 
-// Record saves ix as part of the recorder's session.
+// Record saves ix as part of the recorder's session. On failure it counts
+// the loss and tries to persist the count on the session right away, so a
+// session from a process that is later killed still shows it.
 func (r *SessionRecorder) Record(ctx context.Context, ix *Interaction) error {
 	ix.SessionID = r.SessionID
-	return r.Store.RecordInteraction(ctx, ix)
+	err := r.Store.RecordInteraction(ctx, ix)
+	if err != nil {
+		r.failures.Add(1)
+		_, _ = r.Store.db.ExecContext(ctx,
+			`UPDATE sessions SET record_failures = record_failures + 1 WHERE id = ?`, r.SessionID)
+	}
+	return err
+}
+
+// Failures returns how many interactions could not be saved.
+func (r *SessionRecorder) Failures() int64 { return r.failures.Load() }
+
+// End marks the session finished and stores the final failure count (the
+// in-memory count is authoritative: the best-effort updates in Record can
+// themselves fail).
+func (r *SessionRecorder) End(ctx context.Context) error {
+	_, err := r.Store.db.ExecContext(ctx,
+		`UPDATE sessions SET ended_at = ?, record_failures = MAX(record_failures, ?) WHERE id = ?`,
+		formatTime(time.Now().UTC()), r.Failures(), r.SessionID)
+	return err
 }
 
 const interactionCols = `id, session_id, seq, route, method, path, query, upstream_url,
-	request_headers, request_body, body_hash, status, response_headers, response_body,
-	streamed, error, started_at, duration_ms`
+	request_headers, request_body, body_hash, fingerprint, status, response_headers, response_body,
+	streamed, error, complete, incomplete_reason, started_at, duration_ms`
 
 // ListInteractions returns a session's interactions in arrival order.
 func (s *Store) ListInteractions(ctx context.Context, sessionID int64) ([]Interaction, error) {
@@ -317,8 +448,8 @@ func scanInteraction(r scanner) (*Interaction, error) {
 	var reqH, respH, started string
 	var durMS int64
 	err := r.Scan(&ix.ID, &ix.SessionID, &ix.Seq, &ix.Route, &ix.Method, &ix.Path, &ix.Query,
-		&ix.UpstreamURL, &reqH, &ix.RequestBody, &ix.BodyHash, &ix.Status, &respH,
-		&ix.ResponseBody, &ix.Streamed, &ix.Error, &started, &durMS)
+		&ix.UpstreamURL, &reqH, &ix.RequestBody, &ix.BodyHash, &ix.Fingerprint, &ix.Status, &respH,
+		&ix.ResponseBody, &ix.Streamed, &ix.Error, &ix.Complete, &ix.IncompleteReason, &started, &durMS)
 	if err != nil {
 		return nil, err
 	}

@@ -1,0 +1,140 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"io/fs"
+	"log/slog"
+	"net"
+	"os"
+	"strconv"
+	"strings"
+
+	"github.com/agent-flight-recorder/afr/internal/config"
+	"github.com/agent-flight-recorder/afr/internal/replay"
+	"github.com/agent-flight-recorder/afr/internal/store"
+)
+
+// cmdReplay serves one recorded session. It opens the database read-only
+// and never contacts an upstream. It returns an error (exit code 1) if any
+// request had no recording, so a CI run fails loudly when the agent drifts.
+func cmdReplay(args []string, stdout io.Writer, logger *slog.Logger) error {
+	fset := flag.NewFlagSet("replay", flag.ContinueOnError)
+	ref := fset.String("session", "", "session to replay: an ID or a name from \"afr sessions\" (required)")
+	dbPath := fset.String("db", defaultDB, "SQLite database to read (never written)")
+	cfgPath := fset.String("config", "afr.yaml", "YAML config: only listen, redact and limits are used")
+	listen := fset.String("listen", "", "listen address (overrides the config file)")
+	if err := fset.Parse(args); err != nil {
+		return err
+	}
+	if fset.NArg() > 0 {
+		return fmt.Errorf("unexpected arguments %q", fset.Args())
+	}
+	if strings.TrimSpace(*ref) == "" {
+		return errors.New(`-session is required: pass a session ID or name (see "afr sessions")`)
+	}
+
+	cfg, err := config.Load(*cfgPath)
+	if err != nil {
+		return err
+	}
+	if *listen != "" {
+		cfg.Listen = *listen
+	}
+
+	if _, err := os.Stat(*dbPath); errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("database %s does not exist (record a session first, or pass -db)", *dbPath)
+	}
+	st, err := store.OpenReadOnly(*dbPath)
+	if err != nil {
+		return err
+	}
+	defer st.Close() // after serve has answered every request
+
+	ctx := context.Background()
+	sess, err := resolveSession(ctx, st, *ref)
+	if err != nil {
+		return err
+	}
+	h, err := replay.New(ctx, st, sess.ID, replay.Options{
+		Logger:              logger.With("session_id", sess.ID),
+		SecretQueryParams:   cfg.Redact.QueryParams,
+		MaxRequestBodyBytes: cfg.Limits.MaxRequestBodyBytes,
+	})
+	if err != nil {
+		return err
+	}
+	if h.Interactions() == 0 {
+		return fmt.Errorf("session %d %q has no replayable interactions: %d recorded, none complete with a fingerprint (incomplete recordings are never replayed)",
+			sess.ID, sess.Name, sess.Requests)
+	}
+
+	ln, err := net.Listen("tcp", cfg.Listen)
+	if err != nil {
+		return fmt.Errorf("listen on %s: %w", cfg.Listen, err)
+	}
+	defer ln.Close()
+
+	logger.Info("the upstreams in the config are ignored in replay mode; no request is forwarded",
+		"routes", len(cfg.Routes))
+	logger.Info("afr replay listening", "addr", ln.Addr().String(), "session_id", sess.ID, "session", sess.Name,
+		"replayable", h.Interactions(), "skipped_incomplete", sess.Requests-h.Interactions(), "db", *dbPath)
+
+	serveErr := serve(ln, h, logger)
+
+	s := h.Stats()
+	fmt.Fprintf(stdout, "Replay summary (session %d %q):\n", sess.ID, sess.Name)
+	fmt.Fprintf(stdout, "  requests served: %d\n", s.Requests)
+	fmt.Fprintf(stdout, "  hits:            %d\n", s.Hits)
+	fmt.Fprintf(stdout, "  misses:          %d\n", s.Misses)
+	fmt.Fprintf(stdout, "  unused:          %d of %d recordings\n", s.Unused, s.Total)
+
+	if serveErr != nil {
+		return serveErr
+	}
+	if s.Misses > 0 {
+		return fmt.Errorf("replay: %d request(s) had no recording in session %d", s.Misses, sess.ID)
+	}
+	return nil
+}
+
+// resolveSession finds a session by ID or by exact name. A reference that
+// is both an ID and another session's name is ambiguous, as is a name shared
+// by several sessions: both are errors rather than a guess.
+func resolveSession(ctx context.Context, st *store.Store, ref string) (*store.Session, error) {
+	byName, err := st.SessionsByName(ctx, ref)
+	if err != nil {
+		return nil, err
+	}
+	if id, perr := strconv.ParseInt(ref, 10, 64); perr == nil && id > 0 {
+		for _, s := range byName {
+			if s.ID != id {
+				return nil, fmt.Errorf("-session %q is ambiguous: it is session ID %d and also the name of session %d; rename one, or pass the other's ID",
+					ref, id, s.ID)
+			}
+		}
+		s, err := st.GetSession(ctx, id)
+		if errors.Is(err, store.ErrNotFound) {
+			if len(byName) == 1 {
+				return &byName[0], nil
+			}
+			return nil, fmt.Errorf("session %d not found (run \"afr sessions\" to list sessions)", id)
+		}
+		return s, err
+	}
+	switch len(byName) {
+	case 0:
+		return nil, fmt.Errorf("no session named %q (run \"afr sessions\" to list sessions)", ref)
+	case 1:
+		return &byName[0], nil
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "session name %q matches %d sessions; pass -session ID instead:", ref, len(byName))
+	for _, s := range byName {
+		fmt.Fprintf(&b, "\n  ID %d, started %s, %d requests", s.ID, s.StartedAt.Local().Format("2006-01-02 15:04:05"), s.Requests)
+	}
+	return nil, errors.New(b.String())
+}

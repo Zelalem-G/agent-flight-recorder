@@ -108,7 +108,7 @@ func listSessions(ctx context.Context, st *store.Store, w io.Writer) error {
 		return nil
 	}
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "ID\tNAME\tSTARTED\tDURATION\tREQUESTS\tERRORS\tSTATE")
+	fmt.Fprintln(tw, "ID\tNAME\tSTARTED\tDURATION\tREQUESTS\tERRORS\tUNSAVED\tSTATE")
 	for _, s := range sessions {
 		// "open" means afr record is still running, or it was killed before
 		// it could close the session; then the duration runs to the last request.
@@ -117,8 +117,8 @@ func listSessions(ctx context.Context, st *store.Store, w io.Writer) error {
 			end, state = *s.EndedAt, "ended"
 		}
 		dur := end.Sub(s.StartedAt).Round(time.Second).String()
-		fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%d\t%d\t%s\n",
-			s.ID, s.Name, s.StartedAt.Local().Format("2006-01-02 15:04:05"), dur, s.Requests, s.Errors, state)
+		fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%d\t%d\t%d\t%s\n",
+			s.ID, s.Name, s.StartedAt.Local().Format("2006-01-02 15:04:05"), dur, s.Requests, s.Errors, s.RecordFailures, state)
 	}
 	return tw.Flush()
 }
@@ -132,14 +132,18 @@ func showSession(ctx context.Context, st *store.Store, w io.Writer, id int64) er
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(w, "Session %d %q, started %s, %d requests, %d errors\n\n",
+	fmt.Fprintf(w, "Session %d %q, started %s, %d requests, %d errors\n",
 		s.ID, s.Name, s.StartedAt.Local().Format("2006-01-02 15:04:05"), s.Requests, s.Errors)
+	if s.RecordFailures > 0 {
+		fmt.Fprintf(w, "WARNING: %d interaction(s) were proxied but could not be saved; this session is incomplete.\n", s.RecordFailures)
+	}
+	fmt.Fprintln(w)
 	if len(ixs) == 0 {
 		fmt.Fprintln(w, "No interactions recorded.")
 		return nil
 	}
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "SEQ\tAT\tROUTE\tMETHOD\tPATH\tSTATUS\tDURATION\tSTREAM\tREQ\tRESP")
+	fmt.Fprintln(tw, "SEQ\tAT\tROUTE\tMETHOD\tPATH\tSTATUS\tDURATION\tSTREAM\tREQ\tRESP\tCOMPLETE")
 	for _, ix := range ixs {
 		stream := ""
 		if ix.Streamed {
@@ -149,9 +153,10 @@ func showSession(ctx context.Context, st *store.Store, w io.Writer, id int64) er
 		if ix.Error != "" {
 			status += " (error)"
 		}
-		fmt.Fprintf(tw, "%d\t+%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+		fmt.Fprintf(tw, "%d\t+%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
 			ix.Seq, ix.StartedAt.Sub(s.StartedAt).Round(time.Millisecond), ix.Route, ix.Method,
-			ix.Path, status, ix.Duration, stream, byteSize(len(ix.RequestBody)), byteSize(len(ix.ResponseBody)))
+			ix.Path, status, ix.Duration, stream, byteSize(len(ix.RequestBody)), byteSize(len(ix.ResponseBody)),
+			completeLabel(ix))
 	}
 	if err := tw.Flush(); err != nil {
 		return err
@@ -173,6 +178,12 @@ func showInteraction(ctx context.Context, st *store.Store, w io.Writer, id int64
 	fmt.Fprintf(w, "route: %s  started: %s  duration: %s  streamed: %t\n",
 		ix.Route, ix.StartedAt.Local().Format("2006-01-02 15:04:05.000"), ix.Duration, ix.Streamed)
 	fmt.Fprintf(w, "body hash: %s\n", ix.BodyHash)
+	fmt.Fprintf(w, "fingerprint: %s\n", ix.Fingerprint)
+	if ix.Complete {
+		fmt.Fprintln(w, "complete: true")
+	} else {
+		fmt.Fprintf(w, "complete: false (%s)\n", ix.IncompleteReason)
+	}
 	if ix.Error != "" {
 		fmt.Fprintf(w, "error: %s\n", ix.Error)
 	}
@@ -186,6 +197,15 @@ func showInteraction(ctx context.Context, st *store.Store, w io.Writer, id int64
 	fmt.Fprintln(w, "\n=== Response body")
 	writeBody(w, ix.ResponseBody)
 	return nil
+}
+
+// completeLabel is "yes", or "no (reason)" for an interaction that was cut
+// short; replay will never serve those.
+func completeLabel(ix store.Interaction) string {
+	if ix.Complete {
+		return "yes"
+	}
+	return "no (" + ix.IncompleteReason + ")"
 }
 
 func writeHeaders(w io.Writer, h http.Header) {

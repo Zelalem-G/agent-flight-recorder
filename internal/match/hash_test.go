@@ -42,3 +42,26 @@ func TestBodyHashInvalidJSONFallsBackToBytes(t *testing.T) {
 		}
 	}
 }
+
+// Item 12: encoding/json keeps only the last value of a duplicated key, so
+// such bodies must not be canonicalized: they would collide with others.
+func TestBodyHashDuplicateKeys(t *testing.T) {
+	pairs := [][2]string{
+		{`{"a":1,"a":2}`, `{"a":2}`},
+		{`{"x":{"a":1,"a":2}}`, `{"x":{"a":2}}`},
+		{`[{"a":1,"b":{"c":1,"c":1}}]`, `[{"a":1,"b":{"c":1}}]`},
+		{`{"a":1,"\u0061":2}`, `{"a":2}`}, // same key, different spelling
+	}
+	for _, p := range pairs {
+		if BodyHash([]byte(p[0])) == BodyHash([]byte(p[1])) {
+			t.Errorf("%s must not hash like %s", p[0], p[1])
+		}
+	}
+	// The same key in different objects is not a duplicate: still canonical.
+	if BodyHash([]byte(`[{"a":1},{"a":2}]`)) != BodyHash([]byte(`[ {"a":1}, {"a":2} ]`)) {
+		t.Error("equal keys in sibling objects should still be canonicalized")
+	}
+	if BodyHash([]byte(`{"a":1}`)) == BodyHash([]byte(`{"a":1.0}`)) {
+		t.Error("1 and 1.0 must stay different")
+	}
+}

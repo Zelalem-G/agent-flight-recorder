@@ -79,3 +79,40 @@ func TestSessionsMissingDB(t *testing.T) {
 		t.Errorf("code %d stderr %s", code, stderr)
 	}
 }
+
+// Item 2: incomplete interactions are visible in both detail views.
+func TestSessionsShowCompleteness(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "afr.db")
+	st, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	s, _ := st.CreateSession(ctx, "partial")
+	rec := &store.SessionRecorder{Store: st, SessionID: s.ID}
+	for i, reason := range []string{"", "client_disconnected"} {
+		err := rec.Record(ctx, &store.Interaction{
+			Seq: i + 1, Route: "mock", Method: "POST", Path: "/mock/v1/messages",
+			RequestHeaders: http.Header{}, ResponseHeaders: http.Header{},
+			Status: 200, Complete: reason == "", IncompleteReason: reason,
+			StartedAt: time.Now(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	st.Close()
+
+	out, stderr, code := runCLI(t, "sessions", "show", "1", "-db", path)
+	if code != 0 || !strings.Contains(out, "COMPLETE") || !strings.Contains(out, "no (client_disconnected)") {
+		t.Fatalf("show: code %d\n%s%s", code, out, stderr)
+	}
+	out, stderr, code = runCLI(t, "sessions", "show", "1", "2", "-db", path)
+	if code != 0 || !strings.Contains(out, "complete: false (client_disconnected)") {
+		t.Fatalf("show seq: code %d\n%s%s", code, out, stderr)
+	}
+	out, _, _ = runCLI(t, "sessions", "show", "1", "1", "-db", path)
+	if !strings.Contains(out, "complete: true") {
+		t.Fatalf("show seq for a complete interaction:\n%s", out)
+	}
+}

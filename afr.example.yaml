@@ -18,3 +18,16 @@ routes:
   - name: anthropic
     prefix: /anthropic
     upstream: https://api.anthropic.com
+
+# Optional: extra secrets to replace with [REDACTED] in recordings, on top of
+# the built-in lists (Authorization, X-Api-Key, cookies, ?key=, ?appid=, ...).
+# redact:
+#   headers: [X-Custom-Token]
+#   query_params: [sig]
+
+# Optional: how many bytes of each body to record (default 32 MiB each).
+# Bigger bodies are still forwarded in full; the recording is marked
+# incomplete ("truncated").
+# limits:
+#   max_request_body_bytes: 33554432
+#   max_response_body_bytes: 33554432

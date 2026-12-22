@@ -1,6 +1,6 @@
 // Package match holds the request-matching rules shared by recording and
-// replay: a request is identified by its HTTP method, its path and a hash of
-// its body.
+// replay: a request is identified by its Fingerprint (method, path, query
+// and canonical body). BodyHash covers the body alone.
 package match
 
 import (
@@ -30,6 +30,11 @@ func canonicalJSON(body []byte) ([]byte, bool) {
 	if len(trimmed) == 0 || (trimmed[0] != '{' && trimmed[0] != '[') {
 		return nil, false
 	}
+	// encoding/json keeps only the last value of a repeated key, so
+	// {"a":1,"a":2} would canonicalize to {"a":2} and collide with it.
+	if hasDuplicateKeys(trimmed) {
+		return nil, false
+	}
 	dec := json.NewDecoder(bytes.NewReader(trimmed))
 	dec.UseNumber() // keep 1.0 vs 1 and large integers exactly as sent
 	var v any
@@ -46,6 +51,65 @@ func canonicalJSON(body []byte) ([]byte, bool) {
 		return nil, false
 	}
 	return bytes.TrimRight(buf.Bytes(), "\n"), true
+}
+
+// hasDuplicateKeys reports whether any JSON object in b repeats a key.
+// Keys are compared after unescaping, so "a" and "\u0061" are the same key.
+// Invalid JSON reports false; the caller's decode rejects it.
+func hasDuplicateKeys(b []byte) bool {
+	type frame struct {
+		object    bool
+		keys      map[string]bool
+		expectKey bool // in an object, the next token is a key (or '}')
+	}
+	var stack []*frame
+	// valueDone is called after a complete value; in an object, a key comes next.
+	valueDone := func() {
+		if n := len(stack); n > 0 && stack[n-1].object {
+			stack[n-1].expectKey = true
+		}
+	}
+
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.UseNumber()
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			return false // io.EOF, or invalid JSON
+		}
+		if n := len(stack); n > 0 && stack[n-1].object && stack[n-1].expectKey {
+			if d, ok := tok.(json.Delim); ok && d == '}' {
+				stack = stack[:n-1]
+				valueDone()
+				continue
+			}
+			key, ok := tok.(string)
+			if !ok {
+				return false
+			}
+			top := stack[n-1]
+			if top.keys[key] {
+				return true
+			}
+			top.keys[key] = true
+			top.expectKey = false
+			continue
+		}
+		switch tok {
+		case json.Delim('{'):
+			stack = append(stack, &frame{object: true, keys: map[string]bool{}, expectKey: true})
+		case json.Delim('['):
+			stack = append(stack, &frame{})
+		case json.Delim(']'), json.Delim('}'):
+			if len(stack) == 0 {
+				return false
+			}
+			stack = stack[:len(stack)-1]
+			valueDone()
+		default:
+			valueDone()
+		}
+	}
 }
 
 func digest(b []byte) string {

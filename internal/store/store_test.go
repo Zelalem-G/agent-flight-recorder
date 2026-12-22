@@ -187,3 +187,42 @@ func TestRejectsNewerSchema(t *testing.T) {
 		t.Error("opening a newer schema should fail")
 	}
 }
+
+// breakInserts makes every interaction insert fail, like a full disk would.
+func breakInserts(t *testing.T, st *Store) {
+	t.Helper()
+	if _, err := st.db.Exec(`CREATE TRIGGER fail_insert BEFORE INSERT ON interactions
+		BEGIN SELECT RAISE(ABORT, 'simulated write failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Item 11: failed writes are counted and the count is kept on the session.
+func TestSessionRecorderCountsFailures(t *testing.T) {
+	st, _ := openTemp(t)
+	ctx := context.Background()
+	s, _ := st.CreateSession(ctx, "lossy")
+	rec := &SessionRecorder{Store: st, SessionID: s.ID}
+	breakInserts(t, st)
+
+	for i := 1; i <= 2; i++ {
+		if err := rec.Record(ctx, sample(i, 200)); err == nil {
+			t.Fatal("expected the insert to fail")
+		}
+	}
+	if rec.Failures() != 2 {
+		t.Errorf("Failures() = %d, want 2", rec.Failures())
+	}
+	// Persisted right away, so a killed process still shows the loss.
+	got, _ := st.GetSession(ctx, s.ID)
+	if got.RecordFailures != 2 {
+		t.Errorf("RecordFailures before End = %d", got.RecordFailures)
+	}
+	if err := rec.End(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = st.GetSession(ctx, s.ID)
+	if got.RecordFailures != 2 || got.EndedAt == nil {
+		t.Errorf("after End: %+v", got)
+	}
+}

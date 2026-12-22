@@ -1,64 +1,68 @@
 # Agent Flight Recorder (AFR)
 
-A Go HTTP proxy that records the traffic between AI agents and the APIs they call, and replays it.
+Go proxy: records agent <-> API traffic to SQLite (`afr record`), serves it back offline (`afr replay`). Deliverable: public GitHub repo.
 
-- **Record mode:** agent requests flow through the proxy to the real API and are saved to SQLite.
-- **Replay mode:** saved responses are returned instead of calling the real API.
+## Status
 
-Final deliverable: a public GitHub repo.
+One milestone per branch (`feat/cN-<topic>`), merged to `main` when done.
 
-## Plan and status
-
-We build one milestone at a time, each on its own branch (`feat/cN-<topic>`), merged to `main` when done.
-
-| Week | Milestone | Scope | Status |
-|------|-----------|-------|--------|
-| 1 | C0, C1 | Skeleton, CLI, YAML config, pass-through proxy, mock LLM | ✅ Done (on `main`) |
-| 2 | C2 | Record sessions to SQLite, `afr sessions` to list and inspect them | ✅ Done (merged to `main`) |
-| 3 | C3 | Strict replay mode: match on method + path + body hash. MVP complete | ⏳ Next |
-| 4 | C4 | Streaming record/replay with chunk timing | Planned |
-| 5 | C5 | Stats, postmortem diff report on replay mismatches | Planned |
-| 6 | C6, C7 | Python demo agent, README, docs | Planned |
-| Later | | Read-only REST API | Planned |
+| Milestone | Scope | Status |
+|---|---|---|
+| C0-C2 | Proxy, mock LLM, SQLite recording, `afr sessions` | Done (`main`) |
+| pre-C3 | Completeness, fingerprint, schema v2, shutdown (`fix/pre-c3`) | In review |
+| C3 | Strict replay, MVP (`feat/c3-replay`) | Done |
+| C4 | Streaming replay with chunk timing | Next |
+| C5 | Stats, divergence report (which JSON field), `afr diff A B` | Planned |
+| C6-C7 | Python demo agent, docs | Planned |
+| Later | Read-only REST API; JSON paths to ignore in matching | Planned |
 
 ## Commands
 
 ```sh
-go build -o bin/afr ./cmd/afr      # build (bin/ is gitignored)
-go test ./...                      # all tests
-go vet ./...
-gofmt -l .                         # must print nothing
+go build -o bin/afr ./cmd/afr
+go test ./... && go vet ./... && gofmt -l .   # gofmt must print nothing; CI adds -race
 ```
 
-Run locally: `afr mock` (port 9090), then `afr record -config afr.yaml` (port 8080), then send requests to `http://127.0.0.1:8080/mock/...`. Inspect with `afr sessions`, `afr sessions show ID`, `afr sessions show ID SEQ`.
+Local run: `afr mock` (:9090), `afr record -session NAME` (:8080, send to `/mock/...`), then `afr replay -session NAME`.
 
 ## Layout
 
-- `cmd/afr/`: CLI (`record`, `sessions`, `replay` stub, `mock`, `version`). Uses only the stdlib `flag` package, no CLI framework.
-- `internal/config/`: YAML config loading and validation.
-- `internal/proxy/`: reverse proxy, recording capture, secret redaction.
-- `internal/store/`: SQLite schema and queries (sessions, interactions).
-- `internal/match/`: request identity (`BodyHash`), shared by recording and replay.
-- `internal/mock/`: deterministic mock LLM (OpenAI- and Anthropic-style, with SSE streaming).
+`cmd/afr/` is the CLI (stdlib `flag` only; `serve()` is the shared serve/shutdown path). `internal/`: `config`, `redact` (secret lists), `match` (fingerprint), `proxy` (record), `replay`, `store` (SQLite), `mock` (mock LLM).
 
-## Decisions
+## Binding decisions
 
-- **Routing:** each route has a path prefix and an upstream; the longest prefix wins, matched on segment boundaries, and the prefix is stripped before forwarding. Uses `httputil.ReverseProxy` with `Rewrite` (not `Director`), so the Host header becomes the upstream host and client `X-Forwarded-*` headers are dropped. `/_afr/health` is answered by the proxy itself.
-- **Streaming:** `FlushInterval: -1`. The response-capturing writer passes `Flush` through and implements `Unwrap`. Tests guard against buffering, both with and without recording.
-- **SQLite driver:** `modernc.org/sqlite` (pure Go, no cgo), so it builds on Windows and 32-bit toolchains with no C compiler. One connection (`SetMaxOpenConns(1)`), WAL mode, `busy_timeout`. Schema version is kept in `PRAGMA user_version`; add migrations in `store.migrate`.
-- **Sessions:** one `afr record` run is one session. Integer IDs. `ended_at` is set on graceful shutdown (Ctrl+C / SIGTERM). A session left without it shows as `open`: still running, or the process was killed.
-- **Interactions:** `seq` is the arrival order within a session (an atomic counter in the proxy), unique per session. `path` is stored as the proxy received it, prefix included. The full request and response are stored, including the whole SSE stream for streamed responses.
-- **Recording happens after the client has its response**, so recording never slows the agent. Tests that check recordings must wait for the write.
-- **Body hash:** SHA-256 of canonical JSON (keys sorted, whitespace removed, numbers kept exactly as written); bytes as-is for non-JSON or invalid JSON. Query strings are not part of the match.
-- **Secrets are redacted before storage:** `Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie`, `X-Api-Key`, `Api-Key`, `X-Goog-Api-Key` headers, and the `key`/`api_key`/`apikey`/`access_token`/`token` query params. Recordings must be safe to commit or share.
-- **gzip:** while recording, the proxy drops the client's `Accept-Encoding` so Go's transport decodes gzip and recorded bodies are plain text.
-- **Timestamps:** stored as fixed-width RFC 3339 UTC text (`2006-01-02T15:04:05.000000000Z`) so they sort correctly as strings in SQL.
-- **Mock LLM:** deterministic (the same body gives the same reply and IDs; `created` is fixed). The model `mock-error` returns a 500.
+- **Routing:** longest prefix wins, on segment boundaries; prefix stripped; escaped path preserved (`x%2Fy` stays). `httputil.ReverseProxy` with `Rewrite`. `/_afr/health` answered locally.
+- **Streaming:** `FlushInterval: -1`; capturing writer passes `Flush` through, has `Unwrap`. Tests guard against buffering.
+- **SQLite:** `modernc.org/sqlite` (no cgo). One connection, WAL, `busy_timeout`. Version in `PRAGMA user_version`; `migrations[i]` upgrades v*i* to v*i+1* in its own transaction. Never edit a released step. Schema: v2.
+- **Sessions:** one `afr record` run = one session (integer ID). Bind the port before creating the session; end it in a `defer`. No `ended_at` shows as `open`.
+- **Shutdown:** stop accepting; wait 5 s; `MarkShutdown` + `Server.Close` (cut exchanges recorded incomplete, reason `shutdown`); `Wait` up to 10 s; end session; close store last.
+- **Interactions:** `seq` = arrival order (atomic), unique per session. `path` = escaped path as received, prefix included. Full bodies stored up to the limits, including whole SSE streams.
+- **Recording is synchronous** (deferred, before the handler returns): shutdown draining and exactly-once depend on it.
+- **Interrupted exchanges:** on `http.ErrAbortHandler` the deferred recorder recovers, records once as incomplete, re-panics.
+- **Completeness:** `complete` + `incomplete_reason` (`proxy.Reason*`, comma-joined).
+- **Fingerprint:** SHA-256 of length-prefixed, versioned parts: method, escaped path with prefix, canonical query (sorted by key, repeated values in order, `a+b` = `a%20b`), canonical body. Secret query values redacted first. No headers. Truncated request -> empty fingerprint, which never matches. Prefixes tie recordings to local route names (unsolved for shared cassettes).
+- **Body hash:** canonical JSON (sorted keys, no whitespace, numbers as written); raw bytes for non-JSON, invalid JSON, or duplicate keys.
+- **Size limits:** 32 MiB per body by default. Over the limit: forwarded intact, capture stops, `complete = false` (`truncated`). Oversized request bodies are streamed, never fully buffered.
+- **Failed DB writes:** client still served; counted in `sessions.record_failures`, warned at shutdown.
+- **Logging:** one line per request; never bodies, query strings, headers or credentials.
+- **Redaction** of secret headers and query params (defaults in `internal/redact`, plus config lists) before storage and hashing. Recordings must be shareable.
+- **Config:** one YAML document, unknown keys rejected. Upstreams: no userinfo, never echoed in errors.
+- **gzip:** when recording, the client's `Accept-Encoding` is dropped so Go's transport decodes gzip. Only gzip is decoded.
+- **Timestamps:** fixed-width RFC 3339 UTC text. **Mock:** deterministic; model `mock-error` returns 500.
+
+## Replay (C3)
+
+- `afr replay -session ID|NAME [-db] [-config] [-listen]`. The config supplies `listen`, `redact` and `limits` only; upstreams are ignored (logged once). Name lookup: unknown = error; shared name, or a numeric name that is also another session's ID = error listing candidates. No replayable interactions = startup error.
+- **No network by construction:** `replay.Handler` has no client, transport, reverse proxy or URL. `construction_test.go` enforces it; e2e tests prove a fake upstream gets 0 calls and no API key is needed.
+- DB opened read-only (`mode=ro`, `query_only`), never migrated (older schema: error, run `afr sessions` once).
+- Fingerprint computed exactly as recording does (`parity_test.go`). Candidates: `complete = 1 AND fingerprint <> ''`. Startup loads fingerprint -> IDs (seq order); bodies fetched by ID per hit.
+- Nth request with a fingerprint gets the Nth recording; claimed under a mutex; never reused.
+- Hit: recorded status, headers, body; `X-AFR-Replay: hit`. Strip hop-by-hop headers (incl. those named in `Connection`) and `Content-Length`; strip `Content-Encoding` only if `gzip` (stored decoded; other encodings were stored encoded). SSE written whole, then flushed.
+- Miss: 404, `{"error":{"type":"afr_replay_miss","message":...}}`, `X-AFR-Replay: miss`. Never 5xx/408/409/429; never a guess. Unreadable recording: 404 `afr_replay_error`, `X-AFR-Replay: error`. Unreadable request body: 400. Both count as misses.
+- Shutdown prints requests, hits, misses, unused; exit 1 if any miss.
 
 ## Notes
 
-- The module path `github.com/agent-flight-recorder/afr` is a placeholder. Change it with `go mod edit -module ...` and update the imports before publishing.
-- The dev machine is Windows with a `windows/386` Go toolchain. `-race` needs cgo and is unavailable there.
-- Git Bash `kill` force-terminates Windows processes instead of sending Ctrl+C, so it skips graceful shutdown. Use the in-process test in `cmd/afr/record_test.go` to exercise shutdown.
-- `.gitattributes` forces LF line endings (gofmt expects LF).
-- Commit messages: start with the milestone (`C2: ...`), then a short bullet summary.
+- Module path is a placeholder; change with `go mod edit -module` before publishing.
+- Dev machine: Windows, `windows/386` Go, no `-race` locally. Git Bash `kill` skips graceful shutdown; use the in-process tests.
+- `.gitattributes` forces LF. Commit messages: `C3: ...` then a short bullet summary.

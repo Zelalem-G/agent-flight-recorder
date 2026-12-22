@@ -16,12 +16,36 @@ import (
 // DefaultListen is used when the config file does not set "listen".
 const DefaultListen = "127.0.0.1:8080"
 
+// DefaultMaxBodyBytes is the default recording limit for each body (32 MiB).
+const DefaultMaxBodyBytes = 32 << 20
+
 // Config is the top-level AFR configuration.
 type Config struct {
 	// Listen is the address the proxy binds to, e.g. "127.0.0.1:8080".
 	Listen string `yaml:"listen"`
 	// Routes maps path prefixes on the proxy to upstream APIs.
 	Routes []Route `yaml:"routes"`
+	// Redact adds secret names to the built-in redaction lists.
+	Redact Redact `yaml:"redact"`
+	// Limits caps how much of each body is recorded.
+	Limits Limits `yaml:"limits"`
+}
+
+// Redact lists extra secrets to remove from recordings, on top of the
+// built-in lists (see internal/redact).
+type Redact struct {
+	// Headers are header names, matched case-insensitively.
+	Headers []string `yaml:"headers"`
+	// QueryParams are query parameter names, matched case-insensitively.
+	QueryParams []string `yaml:"query_params"`
+}
+
+// Limits caps how many bytes of each body are recorded. Bodies over the
+// limit are still forwarded in full; the recording keeps the first bytes
+// and is marked incomplete ("truncated"). Zero or absent means 32 MiB.
+type Limits struct {
+	MaxRequestBodyBytes  int64 `yaml:"max_request_body_bytes"`
+	MaxResponseBodyBytes int64 `yaml:"max_response_body_bytes"`
 }
 
 // Route forwards requests whose path starts with Prefix to Upstream.
@@ -56,6 +80,11 @@ func Parse(data []byte) (*Config, error) {
 	if err := dec.Decode(&cfg); err != nil && !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("parse yaml: %w", err)
 	}
+	// A second document (after "---") would otherwise be silently ignored.
+	var extra yaml.Node
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		return nil, errors.New("parse yaml: the file must contain exactly one YAML document (found a \"---\" separator followed by more content)")
+	}
 	if cfg.Listen == "" {
 		cfg.Listen = DefaultListen
 	}
@@ -65,8 +94,21 @@ func Parse(data []byte) (*Config, error) {
 	return &cfg, nil
 }
 
-// Validate checks routes and normalizes prefixes (leading slash, no trailing slash).
+// Validate checks the config, normalizes route prefixes (leading slash, no
+// trailing slash) and fills in default limits.
 func (c *Config) Validate() error {
+	if err := c.validateRedact(); err != nil {
+		return err
+	}
+	if c.Limits.MaxRequestBodyBytes < 0 || c.Limits.MaxResponseBodyBytes < 0 {
+		return errors.New("limits: body limits must be positive byte counts")
+	}
+	if c.Limits.MaxRequestBodyBytes == 0 {
+		c.Limits.MaxRequestBodyBytes = DefaultMaxBodyBytes
+	}
+	if c.Limits.MaxResponseBodyBytes == 0 {
+		c.Limits.MaxResponseBodyBytes = DefaultMaxBodyBytes
+	}
 	if len(c.Routes) == 0 {
 		return errors.New("at least one route is required")
 	}
@@ -91,13 +133,59 @@ func (c *Config) Validate() error {
 		}
 		prefixes[r.Prefix] = true
 
-		u, err := url.Parse(r.Upstream)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-			return fmt.Errorf("route %q: upstream must be an absolute http(s) URL, got %q", r.Name, r.Upstream)
+		if err := validateUpstream(r.Upstream); err != nil {
+			return fmt.Errorf("route %q: %w", r.Name, err)
 		}
-		if u.RawQuery != "" || u.Fragment != "" {
-			return fmt.Errorf("route %q: upstream must not contain a query or fragment", r.Name)
+	}
+	return nil
+}
+
+func (c *Config) validateRedact() error {
+	for _, h := range c.Redact.Headers {
+		if !isHeaderName(h) {
+			return fmt.Errorf("redact.headers: %q is not a valid header name", h)
 		}
+	}
+	for _, q := range c.Redact.QueryParams {
+		if strings.TrimSpace(q) == "" || strings.ContainsAny(q, "&= \t") {
+			return fmt.Errorf("redact.query_params: %q is not a valid parameter name", q)
+		}
+	}
+	return nil
+}
+
+// isHeaderName reports whether s is a valid HTTP header name (an RFC 9110 token).
+func isHeaderName(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z') || ('0' <= c && c <= '9') ||
+			strings.IndexByte("!#$%&'*+-.^_`|~", c) >= 0 {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// validateUpstream checks an upstream URL. Its error messages only echo the
+// URL when it is known to hold no credentials.
+func validateUpstream(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil {
+		// url.Parse errors quote the whole input, which may hold a password.
+		return errors.New("upstream is not a valid URL")
+	}
+	if u.User != nil {
+		return errors.New("upstream must not contain a username or password; send credentials as headers from the agent instead")
+	}
+	if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return fmt.Errorf("upstream must be an absolute http(s) URL, got %q", raw)
+	}
+	if u.RawQuery != "" || u.Fragment != "" {
+		return errors.New("upstream must not contain a query or fragment")
 	}
 	return nil
 }
