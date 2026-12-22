@@ -2,8 +2,9 @@
 
 A Go HTTP proxy that records and replays the traffic between AI agents and the APIs they call.
 
-> **Status:** MVP. Milestones C0–C3 are done: a proxy that records traffic to SQLite, strict offline
-> replay, and a mock LLM server. Streaming replay with chunk timing (C4) is next.
+> **Status:** MVP. Milestones C0–C4 are done: a proxy that records traffic to SQLite, strict offline
+> replay (with the original streaming pace if you want it), and a mock LLM server. Stats and
+> `afr diff` (C5) are next.
 
 ## Quick start
 
@@ -60,13 +61,27 @@ Matching is strict: method, path, query string (order-insensitive, secret values
 or missing API key still matches. When the same request was recorded several times, the 1st replayed
 request gets the 1st recording, the 2nd gets the 2nd, and so on. Incomplete recordings are never served.
 
+### Streaming pace: `-timing`
+
+When afr records a streamed (`text/event-stream`) response, it also notes when each piece arrived.
+`afr replay -timing` chooses how a stream is sent back:
+
+- `-timing fast` (default): the whole stream at once. Use it for tests and CI, where you want speed.
+- `-timing original`: each piece at the moment it arrived when recorded (counted from the first
+  byte), so the agent sees the same token pacing it saw live. Use it to debug or demo behaviour that
+  depends on timing: progress output, timeouts, cancelling mid-stream.
+
+Non-streamed responses are always sent at once. Streams recorded before afr C4 have no timing and
+are sent at once either way. `afr sessions show ID SEQ` shows a stream's chunk count, time to first
+byte and span.
+
 ## Commands
 
 | Command      | What it does                                                        |
 |--------------|---------------------------------------------------------------------|
 | `afr record` | Runs the proxy, forwarding requests upstream and recording them. Flags: `-config`, `-db` (default `afr.db`), `-session NAME`, `-listen`, `-no-record` |
 | `afr sessions` | Lists sessions; `show ID` lists a session's requests; `show ID SEQ` prints one in full |
-| `afr replay` | Serves a recorded session; never calls an upstream. Flags: `-session ID or NAME` (required), `-db`, `-config`, `-listen`. Exits 1 if any request missed |
+| `afr replay` | Serves a recorded session; never calls an upstream. Flags: `-session ID or NAME` (required), `-db`, `-config`, `-listen`, `-timing fast\|original`. Exits 1 if any request missed |
 | `afr mock`   | Runs a deterministic mock LLM: `/v1/chat/completions`, `/v1/messages`, `/v1/models` |
 | `afr version`| Prints the version                                                  |
 
@@ -140,6 +155,6 @@ go test ./...   # CI also runs go test -race ./...
 - [x] C0/C1: skeleton, pass-through proxy, mock LLM
 - [x] C2: record sessions to SQLite, list sessions
 - [x] C3: strict replay mode (MVP)
-- [ ] C4: streaming record/replay
+- [x] C4: streaming record/replay with chunk timing
 - [ ] C5: stats and diff reports
 - [ ] C6/C7: Python demo agent, docs
