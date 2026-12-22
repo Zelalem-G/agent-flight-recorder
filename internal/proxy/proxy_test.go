@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/agent-flight-recorder/afr/internal/config"
+	"github.com/Zelalem-G/agent-flight-recorder/internal/config"
 )
 
 func quietLogger() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }

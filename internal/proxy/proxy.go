@@ -18,10 +18,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/agent-flight-recorder/afr/internal/config"
-	"github.com/agent-flight-recorder/afr/internal/match"
-	"github.com/agent-flight-recorder/afr/internal/redact"
-	"github.com/agent-flight-recorder/afr/internal/store"
+	"github.com/Zelalem-G/agent-flight-recorder/internal/config"
+	"github.com/Zelalem-G/agent-flight-recorder/internal/match"
+	"github.com/Zelalem-G/agent-flight-recorder/internal/redact"
+	"github.com/Zelalem-G/agent-flight-recorder/internal/store"
 )
 
 // HealthPath is answered by the proxy itself and never forwarded.

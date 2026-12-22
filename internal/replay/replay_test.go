@@ -16,9 +16,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/agent-flight-recorder/afr/internal/match"
-	"github.com/agent-flight-recorder/afr/internal/redact"
-	"github.com/agent-flight-recorder/afr/internal/store"
+	"github.com/Zelalem-G/agent-flight-recorder/internal/match"
+	"github.com/Zelalem-G/agent-flight-recorder/internal/redact"
+	"github.com/Zelalem-G/agent-flight-recorder/internal/store"
 )
 
 // rec describes one recording to seed.

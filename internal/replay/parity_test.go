@@ -11,9 +11,9 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/agent-flight-recorder/afr/internal/config"
-	"github.com/agent-flight-recorder/afr/internal/proxy"
-	"github.com/agent-flight-recorder/afr/internal/store"
+	"github.com/Zelalem-G/agent-flight-recorder/internal/config"
+	"github.com/Zelalem-G/agent-flight-recorder/internal/proxy"
+	"github.com/Zelalem-G/agent-flight-recorder/internal/store"
 )
 
 // Item 3: replay computes the fingerprint exactly as recording does. Tricky

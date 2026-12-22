@@ -19,8 +19,8 @@ import (
 
 	_ "modernc.org/sqlite" // pure-Go driver: no cgo, builds anywhere Go does
 
-	"github.com/agent-flight-recorder/afr/internal/match"
-	"github.com/agent-flight-recorder/afr/internal/redact"
+	"github.com/Zelalem-G/agent-flight-recorder/internal/match"
+	"github.com/Zelalem-G/agent-flight-recorder/internal/redact"
 )
 
 // SchemaVersion is stored in PRAGMA user_version. It equals len(migrations).

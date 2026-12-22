@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/agent-flight-recorder/afr/internal/store"
+	"github.com/Zelalem-G/agent-flight-recorder/internal/store"
 )
 
 func seedDB(t *testing.T) string {

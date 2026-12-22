@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/agent-flight-recorder/afr/internal/store"
+	"github.com/Zelalem-G/agent-flight-recorder/internal/store"
 )
 
 // pacedStream is four SSE events written gap apart.

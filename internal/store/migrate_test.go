@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/agent-flight-recorder/afr/internal/match"
+	"github.com/Zelalem-G/agent-flight-recorder/internal/match"
 )
 
 // buildV1 creates a database at schema v1 holding a few rows, the way a C2

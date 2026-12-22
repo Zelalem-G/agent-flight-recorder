@@ -1,4 +1,4 @@
-module github.com/agent-flight-recorder/afr
+module github.com/Zelalem-G/agent-flight-recorder
 
 go 1.26.1
 

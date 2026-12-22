@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/agent-flight-recorder/afr/internal/mock"
-	"github.com/agent-flight-recorder/afr/internal/store"
+	"github.com/Zelalem-G/agent-flight-recorder/internal/mock"
+	"github.com/Zelalem-G/agent-flight-recorder/internal/store"
 )
 
 // timedSend sends c and returns the body and how long the whole body took.

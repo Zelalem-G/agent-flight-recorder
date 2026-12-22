@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/agent-flight-recorder/afr/internal/config"
-	"github.com/agent-flight-recorder/afr/internal/mock"
-	"github.com/agent-flight-recorder/afr/internal/store"
+	"github.com/Zelalem-G/agent-flight-recorder/internal/config"
+	"github.com/Zelalem-G/agent-flight-recorder/internal/mock"
+	"github.com/Zelalem-G/agent-flight-recorder/internal/store"
 )
 
 // assertChunksTileBody checks the chunk invariants: idx order is the slice

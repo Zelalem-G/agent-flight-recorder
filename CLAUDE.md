@@ -61,6 +61,6 @@ Local run: `afr mock` (:9090), `afr record -session NAME` (:8080, send to `/mock
 
 ## Notes
 
-- Module path is a placeholder; change with `go mod edit -module` before publishing.
+- Module: `github.com/Zelalem-G/agent-flight-recorder`; remote `origin` on GitHub (user pushes).
 - Dev machine: Windows, `windows/386` Go, no `-race` locally. Git Bash `kill` skips graceful shutdown; use the in-process tests.
 - `.gitattributes` forces LF. Commit messages: `CN: ...` then a short bullet summary.

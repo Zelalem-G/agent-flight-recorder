@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/agent-flight-recorder/afr/internal/mock"
-	"github.com/agent-flight-recorder/afr/internal/store"
+	"github.com/Zelalem-G/agent-flight-recorder/internal/mock"
+	"github.com/Zelalem-G/agent-flight-recorder/internal/store"
 )
 
 // countingUpstream wraps the mock LLM and counts every request it receives.

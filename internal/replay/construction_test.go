@@ -71,7 +71,7 @@ func TestSourceHasNoOutgoingRequestAPIs(t *testing.T) {
 		"net/http/httptrace": true,
 		"net/rpc":            true,
 		"net/smtp":           true,
-		"github.com/agent-flight-recorder/afr/internal/proxy": true,
+		"github.com/Zelalem-G/agent-flight-recorder/internal/proxy": true,
 	}
 	forbiddenHTTP := map[string]bool{
 		"Client": true, "DefaultClient": true, "Transport": true, "DefaultTransport": true,

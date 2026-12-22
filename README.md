@@ -8,6 +8,8 @@ A Go HTTP proxy that records and replays the traffic between AI agents and the A
 
 ## Quick start
 
+Install with `go install github.com/Zelalem-G/agent-flight-recorder/cmd/afr@latest` (Go 1.26+), or build from a clone:
+
 ```sh
 go build -o bin/afr ./cmd/afr
 cp afr.example.yaml afr.yaml

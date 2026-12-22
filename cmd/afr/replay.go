@@ -13,9 +13,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/agent-flight-recorder/afr/internal/config"
-	"github.com/agent-flight-recorder/afr/internal/replay"
-	"github.com/agent-flight-recorder/afr/internal/store"
+	"github.com/Zelalem-G/agent-flight-recorder/internal/config"
+	"github.com/Zelalem-G/agent-flight-recorder/internal/replay"
+	"github.com/Zelalem-G/agent-flight-recorder/internal/store"
 )
 
 // cmdReplay serves one recorded session. It opens the database read-only
