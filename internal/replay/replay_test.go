@@ -360,7 +360,7 @@ func TestMissResponseAndLog(t *testing.T) {
 	if e.Error.Type != "afr_replay_miss" {
 		t.Errorf("type = %q", e.Error.Type)
 	}
-	for _, want := range []string{"POST", "/up/v1/chat", "body"} {
+	for _, want := range []string{"POST", "/up/v1/chat", "q changed"} {
 		if !strings.Contains(e.Error.Message, want) {
 			t.Errorf("message %q lacks %q", e.Error.Message, want)
 		}
@@ -368,8 +368,13 @@ func TestMissResponseAndLog(t *testing.T) {
 	mu.Lock()
 	logText := logs.String()
 	mu.Unlock()
-	for _, secret := range []string{"hunter2", "SECRETQUERY", "SECRETBODY"} {
-		if strings.Contains(e.Error.Message, secret) || strings.Contains(logText, secret) {
+	// Since C5 the fields that differ are shown, body values included: that is
+	// the divergence report. Query values and secrets still never are.
+	if !strings.Contains(got.body, "SECRETBODY") || !strings.Contains(logText, "SECRETBODY") {
+		t.Error("the changed body value should be in the 404 body and the log")
+	}
+	for _, secret := range []string{"hunter2", "SECRETQUERY"} {
+		if strings.Contains(got.body, secret) || strings.Contains(logText, secret) {
 			t.Errorf("%q leaked into the message or the log", secret)
 		}
 	}

@@ -81,3 +81,50 @@ func (s *Store) InteractionByID(ctx context.Context, id int64) (*Interaction, er
 	}
 	return ix, err
 }
+
+// Candidates are the recordings a missed request can be compared with.
+type Candidates struct {
+	IDs        []int64 // closest in body length first, then by seq; at most the limit
+	Total      int     // how many there are before applying the limit
+	Incomplete int     // recordings for the same method and path that replay never uses
+}
+
+// FindCandidates returns the replayable recordings in a session with this
+// method and path. If there are more than limit, it keeps the ones whose
+// request body length is closest to bodyLen. Bodies are not loaded.
+func (s *Store) FindCandidates(ctx context.Context, sessionID int64, method, path string, bodyLen, limit int) (Candidates, error) {
+	var c Candidates
+	const usable = `complete = 1 AND fingerprint <> ''`
+	err := s.db.QueryRowContext(ctx, `
+		SELECT COALESCE(SUM(`+usable+`), 0), COALESCE(SUM(NOT (`+usable+`)), 0)
+		FROM interactions WHERE session_id = ? AND method = ? AND path = ?`,
+		sessionID, method, path).Scan(&c.Total, &c.Incomplete)
+	if err != nil {
+		return c, err
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id FROM interactions
+		WHERE session_id = ? AND method = ? AND path = ? AND `+usable+`
+		ORDER BY ABS(COALESCE(LENGTH(request_body), 0) - ?), seq LIMIT ?`,
+		sessionID, method, path, bodyLen, limit)
+	if err != nil {
+		return c, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return c, err
+		}
+		c.IDs = append(c.IDs, id)
+	}
+	return c, rows.Err()
+}
+
+// RecordedRequest returns the seq, query and body of one recorded request,
+// without loading its response.
+func (s *Store) RecordedRequest(ctx context.Context, id int64) (seq int, query string, body []byte, err error) {
+	err = s.db.QueryRowContext(ctx,
+		`SELECT seq, query, request_body FROM interactions WHERE id = ?`, id).Scan(&seq, &query, &body)
+	return seq, query, body, err
+}

@@ -5,7 +5,8 @@
 // construction_test.go). A request is matched on the same fingerprint the
 // recorder stored; the Nth request with a given fingerprint gets the Nth
 // recording with it, in seq order. Anything else is a miss: a 404 that SDKs
-// do not retry, never a guess.
+// do not retry, never a guess. A miss is explained by comparing it with the
+// nearest recording (see divergence.go).
 package replay
 
 import (
@@ -20,6 +21,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Zelalem-G/agent-flight-recorder/internal/diff"
 	"github.com/Zelalem-G/agent-flight-recorder/internal/match"
 	"github.com/Zelalem-G/agent-flight-recorder/internal/redact"
 	"github.com/Zelalem-G/agent-flight-recorder/internal/store"
@@ -95,6 +97,10 @@ type Handler struct {
 	claimed map[string]int     // fingerprint -> occurrences already handed out
 	total   int
 
+	missMu    sync.Mutex     // guards missIndex and missList
+	missIndex map[string]int // fingerprint -> position in missList
+	missList  []Miss         // distinct misses, in the order first seen
+
 	requests, hits, misses atomic.Int64
 	inflight               sync.WaitGroup
 }
@@ -122,6 +128,7 @@ func New(ctx context.Context, db *store.Store, sessionID int64, opts Options) (*
 		timing:    timing,
 		index:     idx,
 		claimed:   map[string]int{},
+		missIndex: map[string]int{},
 	}
 	if h.logger == nil {
 		h.logger = slog.Default()
@@ -188,13 +195,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	body, oversized, err := h.readBody(req)
 	switch {
 	case err != nil:
-		h.miss(w, req, http.StatusBadRequest, "afr_bad_request", "", "unreadable_body",
-			fmt.Sprintf("could not read the request body for %s %s", req.Method, path))
+		h.miss(w, req, http.StatusBadRequest, "afr_bad_request", "", Divergence{Reason: ReasonUnreadableBody,
+			headline: fmt.Sprintf("could not read the request body for %s %s", req.Method, path)})
 		return
 	case oversized:
-		h.miss(w, req, http.StatusNotFound, "afr_replay_miss", "", "body_over_limit",
-			fmt.Sprintf("no recorded response for %s %s: the request body is larger than %d bytes, so it has no fingerprint and cannot match",
-				req.Method, path, h.maxReq))
+		h.miss(w, req, http.StatusNotFound, "afr_replay_miss", "", Divergence{Reason: ReasonBodyOverLimit,
+			headline: fmt.Sprintf("no recorded response for %s %s: the request body is larger than %d bytes, so it has no fingerprint and cannot match",
+				req.Method, path, h.maxReq)})
 		return
 	}
 
@@ -204,15 +211,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 
 	id, used, ok := h.claim(fp)
 	if !ok {
-		msg := fmt.Sprintf("no recorded response in session %d for %s %s: no recording matched this method, path, query string and body",
-			h.sessionID, req.Method, path)
-		reason := "no_match"
-		if used > 0 {
-			msg = fmt.Sprintf("no recorded response left in session %d for %s %s: all %d recording(s) with this method, path, query string and body were already served",
-				h.sessionID, req.Method, path, used)
-			reason = "occurrences_used_up"
-		}
-		h.miss(w, req, http.StatusNotFound, "afr_replay_miss", fp, reason, msg)
+		h.miss(w, req, http.StatusNotFound, "afr_replay_miss", fp,
+			h.divergence(req, diff.Request{Method: req.Method, Path: path, Query: query, Body: body}, used))
 		return
 	}
 
@@ -320,14 +320,49 @@ func (h *Handler) readBody(req *http.Request) (body []byte, oversized bool, err 
 	return b, false, nil
 }
 
-// miss answers a request that has no recording. It logs the fingerprint,
-// method and path only: never bodies, query strings or headers.
-func (h *Handler) miss(w http.ResponseWriter, req *http.Request, status int, typ, fp, reason, msg string) {
-	h.misses.Add(1)
-	h.logger.Warn("replay miss", "method", req.Method, "path", req.URL.EscapedPath(),
-		"fingerprint", fp, "reason", reason)
+// divergence explains why a request had no recording left. used is how many
+// recordings match it exactly.
+func (h *Handler) divergence(req *http.Request, got diff.Request, used int) Divergence {
+	if used > 0 {
+		return Divergence{Reason: ReasonUsedUp, Candidates: used,
+			headline: fmt.Sprintf("no recorded response left in session %d for %s %s: %s with this method, path, query string and body already served",
+				h.sessionID, got.Method, got.Path, plural(used, "recording", "recordings"))}
+	}
+	// The report is for the log and the summary too, so it is finished even
+	// if the client has gone.
+	d, err := h.explain(context.WithoutCancel(req.Context()), got)
+	if err != nil {
+		h.logger.Error("could not compare the miss with the recordings", "method", got.Method, "path", got.Path, "error", err)
+		return Divergence{Reason: ReasonNotCompared,
+			headline: fmt.Sprintf("no recorded response in session %d for %s %s; the recordings could not be read to find out what changed",
+				h.sessionID, got.Method, got.Path)}
+	}
+	return d
+}
+
+// miss answers a request that has no recording, with a compact report in the
+// body and the full one in the log. The report shows the request body fields
+// that differ (that is its purpose), but never query values or headers.
+func (h *Handler) miss(w http.ResponseWriter, req *http.Request, status int, typ, fp string, d Divergence) {
+	if d.Differences == nil {
+		d.Differences = []diff.Difference{} // [] in JSON, not null
+	}
+	n := h.misses.Add(1)
+	path := req.URL.EscapedPath()
+	h.remember(req.Method, path, fp, d)
+
+	h.logger.Warn("replay miss", "miss", n, "method", req.Method, "path", path, "fingerprint", fp,
+		"reason", d.Reason, "candidates", d.Candidates, "nearest_seq", d.NearestSeq,
+		"differences", d.DifferenceCount, "detail", d.headline)
+	for _, x := range d.Differences {
+		h.logger.Warn("replay difference", "miss", n, "nearest_seq", d.NearestSeq,
+			"where", x.Label(), "kind", x.Kind, "recorded", x.Old, "received", x.New)
+	}
+
 	w.Header().Set(HeaderReplay, "miss")
-	writeJSON(w, status, errorBody(typ, msg))
+	writeJSON(w, status, map[string]any{"error": map[string]any{
+		"type": typ, "message": d.message(), "divergence": d.compact(),
+	}})
 }
 
 // hopByHop headers describe one connection, not the response, and are
@@ -373,5 +408,7 @@ func errorBody(typ, msg string) map[string]any {
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false) // keep <, > and & readable in divergence reports
+	_ = enc.Encode(v)
 }
