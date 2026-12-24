@@ -360,9 +360,12 @@ func (h *Handler) miss(w http.ResponseWriter, req *http.Request, status int, typ
 	}
 
 	w.Header().Set(HeaderReplay, "miss")
-	writeJSON(w, status, map[string]any{"error": map[string]any{
-		"type": typ, "message": d.message(), "divergence": d.compact(),
-	}})
+	type missError struct {
+		Type       string     `json:"type"`
+		Message    string     `json:"message"`
+		Divergence Divergence `json:"divergence"`
+	}
+	writeJSON(w, status, map[string]missError{"error": {typ, d.message(), d.compact()}})
 }
 
 // hopByHop headers describe one connection, not the response, and are
