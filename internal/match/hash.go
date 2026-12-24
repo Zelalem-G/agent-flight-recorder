@@ -30,6 +30,10 @@ func canonicalJSON(body []byte) ([]byte, bool) {
 	if !ok {
 		return nil, false
 	}
+	return encodeCanonical(v)
+}
+
+func encodeCanonical(v any) ([]byte, bool) {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)

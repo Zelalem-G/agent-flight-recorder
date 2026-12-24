@@ -190,3 +190,66 @@ func TestDescribe(t *testing.T) {
 		}
 	}
 }
+
+// Ignoring differences after a diff (afr diff) and removing the paths before
+// hashing (replay matching) must agree on whether two bodies are the same.
+func TestIgnoringAgreesWithMatching(t *testing.T) {
+	docs := []string{
+		`{}`, `{"m":[]}`, `{"m":[1]}`, `{"m":[2]}`, `{"m":[1,2]}`, `{"m":[1,null]}`, `{"m":[1,2,3]}`, `{"m":[1,3]}`, `{"m":[1,null,3]}`,
+		`{"m":{"id":1}}`, `{"m":[{"id":1}]}`, `{"m":[{"id":2}]}`, `{"m":[{"id":2,"x":1}]}`, `{"m":[{}]}`, `{"id":1}`, `{"id":{"a":1},"m":[]}`, `[]`, `[{"id":1}]`, `[{}]`,
+	}
+	for _, patterns := range [][]string{{"id"}, {"m[*].id"}, {"m[1]"}, {"m[0]"}, {"m[*]"}, {"m"}, {"[*].id"}, {"m[1]", "m[2]"}, {"m[0].id", "id"}} {
+		p, err := match.ParsePaths(patterns)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, a := range docs {
+			for _, b := range docs {
+				kept, _ := Ignore(Bodies([]byte(a), []byte(b)), PartBody, p)
+				same := match.BodyHash(p.Strip([]byte(a))) == match.BodyHash(p.Strip([]byte(b)))
+				if same != (len(kept) == 0) {
+					t.Errorf("%v: %s and %s: matching says same=%t, diff keeps %+v", patterns, a, b, same, kept)
+				}
+			}
+		}
+	}
+}
+
+func TestIgnoreCountsAndOnlyTouchesItsPart(t *testing.T) {
+	p, _ := match.ParsePaths([]string{"id"})
+	ds := []Difference{body("id", Changed, "1", "2"), body("a", Changed, "1", "2"), {Part: PartQuery, Path: "id", Kind: Changed}}
+	kept, n := Ignore(ds, PartBody, p)
+	if n != 1 || len(kept) != 2 || kept[0].Path != "a" || kept[1].Part != PartQuery {
+		t.Errorf("%d %+v", n, kept)
+	}
+}
+
+func TestHiddenValues(t *testing.T) {
+	hide := Options{HideValues: true}
+	long := strings.Repeat("secret prompt ", 50)
+	a, b := `{"p":"`+long+`A","n":1,"o":{"k":"secret"}}`, `{"p":"`+long+`B","n":"1"}`
+	ds := hide.Bodies([]byte(a), []byte(b))
+	plain := Bodies([]byte(a), []byte(b))
+	if len(ds) != 3 || len(plain) != 3 {
+		t.Fatalf("%+v", ds)
+	}
+	for i, d := range ds {
+		if d.Path != plain[i].Path || d.Kind != plain[i].Kind {
+			t.Errorf("path or kind lost: %+v", d)
+		}
+		if strings.Contains(d.Old+d.New, "secret") || strings.Contains(d.Old+d.New, "prompt") {
+			t.Errorf("value shown: %+v", d)
+		}
+	}
+	p := ds[2]
+	if p.Path != "p" || !strings.HasPrefix(p.Old, "[701 characters, sha256 ") || p.Old == p.New {
+		t.Errorf("length and hash should tell values apart: %+v", p)
+	}
+	if again := hide.Bodies([]byte(a), []byte(b)); again[2] != p {
+		t.Error("hashes are not stable")
+	}
+	// Sizes say nothing about the content and stay.
+	if d := hide.Bodies([]byte("x"), []byte("yy"))[0]; d.Old != "1 byte" || d.New != "2 bytes" {
+		t.Errorf("%+v", d)
+	}
+}

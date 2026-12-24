@@ -8,6 +8,7 @@ package diff
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -104,18 +105,44 @@ type Request struct {
 	Body                []byte
 }
 
+// Options changes how values are reported. The zero value shows them.
+type Options struct {
+	// HideValues replaces each value with its length and a short hash, for
+	// logs that other people can read. Paths and kinds stay.
+	HideValues bool
+}
+
+// Requests compares two requests, showing values. See Options.Requests.
+func Requests(a, b Request) []Difference { return Options{}.Requests(a, b) }
+
+// Bodies compares two bodies, showing values. See Options.Bodies.
+func Bodies(a, b []byte) []Difference { return Options{}.Bodies(a, b) }
+
+// Ignore drops the differences in one part whose path is on the list, and
+// says how many it dropped.
+func Ignore(ds []Difference, part Part, paths match.Paths) (kept []Difference, ignored int) {
+	for _, d := range ds {
+		if d.Part == part && paths.Match(d.Path) {
+			ignored++
+		} else {
+			kept = append(kept, d)
+		}
+	}
+	return kept, ignored
+}
+
 // Requests compares method, path, query and body, in that order.
-func Requests(a, b Request) []Difference {
-	out := scalar(PartMethod, a.Method, b.Method)
-	out = append(out, scalar(PartPath, a.Path, b.Path)...)
+func (o Options) Requests(a, b Request) []Difference {
+	out := o.scalar(PartMethod, a.Method, b.Method)
+	out = append(out, o.scalar(PartPath, a.Path, b.Path)...)
 	if a.Query != b.Query {
-		q := walk(PartQuery, "", queryDoc(a.Query), queryDoc(b.Query), nil)
+		q := o.walk(PartQuery, "", queryDoc(a.Query), queryDoc(b.Query), nil)
 		if len(q) == 0 { // differs only in text that cannot be decoded
-			q = scalar(PartQuery, a.Query, b.Query)
+			q = o.scalar(PartQuery, a.Query, b.Query)
 		}
 		out = append(out, q...)
 	}
-	return append(out, Bodies(a.Body, b.Body)...)
+	return append(out, o.Bodies(a.Body, b.Body)...)
 }
 
 // Response is the part of a response worth comparing. Headers are left out:
@@ -134,17 +161,19 @@ func Responses(a, b Response) []Difference {
 		}
 		return "incomplete: " + reason
 	}
-	out := walk(PartStatus, "", json.Number(strconv.Itoa(a.Status)), json.Number(strconv.Itoa(b.Status)), nil)
-	out = append(out, scalar(PartCompleteness, state(a.Incomplete), state(b.Incomplete))...)
+	out := Options{}.walk(PartStatus, "", json.Number(strconv.Itoa(a.Status)), json.Number(strconv.Itoa(b.Status)), nil)
+	out = append(out, Options{}.scalar(PartCompleteness, state(a.Incomplete), state(b.Incomplete))...)
 	return append(out, Bodies(a.Body, b.Body)...)
 }
 
-func scalar(p Part, a, b string) []Difference { return walk(p, "", a, b, nil) }
+func (o Options) scalar(p Part, a, b string) []Difference {
+	return o.walk(p, "", a, b, nil)
+}
 
 // Bodies compares two bodies field by field. The result is ordered by path:
 // keys by name, array items by number. Unless both are JSON objects or
 // arrays, any difference is reported as a single BodyDiffers with the sizes.
-func Bodies(a, b []byte) []Difference {
+func (o Options) Bodies(a, b []byte) []Difference {
 	if bytes.Equal(a, b) {
 		return nil
 	}
@@ -153,7 +182,7 @@ func Bodies(a, b []byte) []Difference {
 	if !okA || !okB {
 		return []Difference{{Part: PartBody, Kind: BodyDiffers, Old: size(a), New: size(b)}}
 	}
-	return walk(PartBody, "", va, vb, nil)
+	return o.walk(PartBody, "", va, vb, nil)
 }
 
 func size(b []byte) string {
@@ -191,12 +220,12 @@ func queryDoc(q string) any {
 
 // walk appends the differences between two decoded JSON values. Objects are
 // visited in key order and arrays by index, which keeps the output sorted.
-func walk(part Part, path string, a, b any, out []Difference) []Difference {
+func (o Options) walk(part Part, path string, a, b any, out []Difference) []Difference {
 	add := func(path string, kind Kind, old, new string) {
 		out = append(out, Difference{Part: part, Path: path, Kind: kind, Old: old, New: new})
 	}
 	if typeName(a) != typeName(b) {
-		add(path, TypeChanged, render(a, 0), render(b, 0))
+		add(path, TypeChanged, o.render(a, 0), o.render(b, 0))
 		return out
 	}
 	switch a := a.(type) {
@@ -217,11 +246,11 @@ func walk(part Part, path string, a, b any, out []Difference) []Difference {
 			vb, inB := b[k]
 			switch {
 			case !inA:
-				add(joinKey(path, k), Added, "", render(vb, 0))
+				add(joinKey(path, k), Added, "", o.render(vb, 0))
 			case !inB:
-				add(joinKey(path, k), Removed, render(va, 0), "")
+				add(joinKey(path, k), Removed, o.render(va, 0), "")
 			default:
-				out = walk(part, joinKey(path, k), va, vb, out)
+				out = o.walk(part, joinKey(path, k), va, vb, out)
 			}
 		}
 	case []any:
@@ -230,21 +259,21 @@ func walk(part Part, path string, a, b any, out []Difference) []Difference {
 			item := path + "[" + strconv.Itoa(i) + "]"
 			switch {
 			case i >= len(a):
-				add(item, ArrayLonger, "", render(b[i], 0))
+				add(item, ArrayLonger, "", o.render(b[i], 0))
 			case i >= len(b):
-				add(item, ArrayShorter, render(a[i], 0), "")
+				add(item, ArrayShorter, o.render(a[i], 0), "")
 			default:
-				out = walk(part, item, a[i], b[i], out)
+				out = o.walk(part, item, a[i], b[i], out)
 			}
 		}
 	case string:
 		if b := b.(string); a != b {
 			at := commonPrefix(a, b)
-			add(path, Changed, render(a, at), render(b, at))
+			add(path, Changed, o.render(a, at), o.render(b, at))
 		}
 	default: // json.Number (compared as written: 1 is not 1.0), bool, nil
 		if a != b {
-			add(path, Changed, render(a, 0), render(b, 0))
+			add(path, Changed, o.render(a, 0), o.render(b, 0))
 		}
 	}
 	return out
@@ -290,12 +319,16 @@ const (
 // render returns v as compact JSON, shortened to maxValue characters. at is
 // the byte offset in a string where it starts to differ from the other side:
 // a long string is cut around that point, so that the change stays visible.
-func render(v any, at int) string {
+func (o Options) render(v any, at int) string {
 	s, isString := v.(string)
 	if !isString {
 		s = encode(v)
 	}
 	total := utf8.RuneCountInString(s)
+	if o.HideValues {
+		sum := sha256.Sum256([]byte(s))
+		return fmt.Sprintf("[%d characters, sha256 %x]", total, sum[:6])
+	}
 	if total <= maxValue {
 		if isString {
 			return encode(s)
