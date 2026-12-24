@@ -449,8 +449,8 @@ go test ./...   # CI also runs go test -race ./...
 ```
 
 The end-to-end test of the Python agent is skipped unless Python has the packages in
-`examples/agent-python/requirements.txt`; set `AFR_PYTHON` to use a virtual environment. If `GROQ_API_KEY`
-is set, `go test ./...` also makes two live Groq calls. Unset the key to avoid that.
+`examples/agent-python/requirements.txt`; set `AFR_PYTHON` to use a virtual environment. The live
+test (two Groq calls) runs only with `AFR_LIVE=1` and `GROQ_API_KEY` set, and never in CI.
 
 ## Roadmap
 

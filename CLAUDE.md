@@ -10,7 +10,7 @@ One milestone per branch (`feat/cN-<topic>`), merged to `main` when done. Commit
 |---|---|---|
 | C0-C4 | Proxy, mock, recording, `afr sessions`, strict replay, chunk timing | Done |
 | C5 | Divergence report, `afr stats`, `afr diff` | Done |
-| C6 | Python demo agent, ignore paths, `-hide-values`, mock tools | Done (`feat/c6-demo`) |
+| C6 | Python demo agent, ignore paths, `-hide-values`, mock tools | Done |
 | C7 | Docs | Next |
 | Later | Read-only REST API | Planned |
 
@@ -71,7 +71,7 @@ Local run: `afr mock` (:9090), `afr record -session NAME` (:8080, send to `/mock
 - **`match.ignore_request_paths`** (default empty): stored fingerprints stay raw; with a list, replay recomputes its index from stored bodies at startup. `afr diff` uses it too.
 - **`diff.ignore_response_paths`** adds to `compare.DefaultIgnoreResponsePaths` (seen in live calls; never token counts). Counted; `-no-ignore`. Never affects replay.
 - **`-hide-values`:** length and short hash instead of values, in log, 404 and summary.
-- **`examples/agent-python`:** pinned deps. Tests need `openai` (`AFR_PYTHON`; CI sets `AFR_REQUIRE_PYTHON`). `TestLiveGroqAgent` runs if `GROQ_API_KEY` is set, never in CI.
+- **`examples/agent-python`:** pinned deps. Tests need `openai` (`AFR_PYTHON`; CI sets `AFR_REQUIRE_PYTHON`). `TestLiveGroqAgent` is opt-in: `AFR_LIVE=1` and `GROQ_API_KEY`, never in CI.
 
 ## Notes
 

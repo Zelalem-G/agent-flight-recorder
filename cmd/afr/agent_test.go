@@ -180,11 +180,12 @@ func TestPythonAgentSaysWhenAFRIsNotRunning(t *testing.T) {
 	}
 }
 
-// The same story against the real APIs. It needs GROQ_API_KEY and makes two
-// model calls. It never runs in CI.
+// The same story against the real APIs, with two model calls. Opt-in, because
+// it spends quota and needs the network: AFR_LIVE=1 and GROQ_API_KEY. It never
+// runs in CI.
 func TestLiveGroqAgent(t *testing.T) {
-	if os.Getenv("GROQ_API_KEY") == "" || os.Getenv("CI") != "" {
-		t.Skip("runs only outside CI with GROQ_API_KEY set")
+	if os.Getenv("AFR_LIVE") != "1" || os.Getenv("GROQ_API_KEY") == "" || os.Getenv("CI") != "" {
+		t.Skip("calls real APIs: runs only with AFR_LIVE=1 and GROQ_API_KEY set, and never in CI")
 	}
 	python := agentPython(t)
 	dir := t.TempDir()

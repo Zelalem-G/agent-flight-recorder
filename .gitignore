@@ -3,6 +3,11 @@
 /dist/
 *.exe
 
+# Secrets
+.env
+.env.*
+!.env.example
+
 # Local config and recordings
 afr.yaml
 *.db
