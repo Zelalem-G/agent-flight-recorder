@@ -40,7 +40,7 @@ Local run: `afr mock` (:9090), `afr record -session NAME` (:8080, send to `/mock
 - **Body hash:** canonical JSON (sorted keys, numbers as written); raw bytes if not JSON or duplicate keys.
 - **Size limits:** 32 MiB per body by default. Over the limit: forwarded intact, capture stops, `complete = false` (`truncated`). Oversized request bodies are streamed, never fully buffered.
 - **Failed DB writes:** client still served; counted in `sessions.record_failures`, warned at shutdown.
-- **Logging:** one line per request; never bodies, query strings, headers or credentials.
+- **Logging:** one line per request; never bodies, query strings, headers or credentials. `ReverseProxy.ErrorLog` goes to slog.
 - **Redaction** of secret headers and query params (defaults in `internal/redact`, plus config lists) before storage and hashing. Recordings must be shareable.
 - **Config:** one YAML document, unknown keys rejected. Upstreams: no userinfo, never echoed in errors.
 - **gzip:** when recording, the client's `Accept-Encoding` is dropped so Go's transport decodes gzip. Only gzip is decoded.

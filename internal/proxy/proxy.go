@@ -116,6 +116,9 @@ func New(routes []config.Route, opts Options) (*Proxy, error) {
 			// the agent chunk by chunk instead of being buffered.
 			FlushInterval: -1,
 			ErrorHandler:  p.upstreamError(r),
+			// Without this, errors such as an upstream breaking off mid-body
+			// go to the standard logger, bypassing p.logger.
+			ErrorLog: slog.NewLogLogger(p.logger.With("route", r.Name).Handler(), slog.LevelError),
 		}
 		p.routes = append(p.routes, r)
 	}

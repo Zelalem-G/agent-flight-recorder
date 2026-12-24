@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"log"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +17,7 @@ import (
 	"net/textproto"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -431,7 +433,7 @@ func breakInserts(t *testing.T, dbPath string) {
 // never bodies, query strings, headers or credentials.
 func TestLogLineHasSeqAndNoSecrets(t *testing.T) {
 	up := newMock(t)
-	var logs bytes.Buffer
+	var logs syncBuffer
 	logger := slog.New(slog.NewTextHandler(&logs, nil))
 	rec := &memRecorder{}
 	px := newProxyWith(t, Options{Recorder: rec, Logger: logger},
@@ -446,7 +448,10 @@ func TestLogLineHasSeqAndNoSecrets(t *testing.T) {
 	}
 	io.Copy(io.Discard, resp.Body)
 	resp.Body.Close()
-	rec.all()
+	// The log line is written after the client has its response, and after
+	// the recording. Close waits for the handler to return, so the line is
+	// there to read. (The t.Cleanup close that follows is a no-op.)
+	px.Close()
 
 	out := logs.String()
 	if !strings.Contains(out, "seq=1") || !strings.Contains(out, "recorded=true") {
@@ -457,6 +462,55 @@ func TestLogLineHasSeqAndNoSecrets(t *testing.T) {
 			t.Errorf("log leaks %s:\n%s", s, out)
 		}
 	}
+}
+
+// ReverseProxy's own errors go through the structured logger, not to the
+// standard logger's stderr.
+func TestReverseProxyErrorsGoThroughSlog(t *testing.T) {
+	var std syncBuffer
+	oldOut := log.Writer()
+	log.SetOutput(&std)
+	defer log.SetOutput(oldOut)
+
+	up := httptest.NewServer(sseThenCut([]string{"data: one\n\n"}, true))
+	defer up.Close()
+	var logs syncBuffer
+	px := newProxyWith(t, Options{Recorder: &memRecorder{}, Logger: slog.New(slog.NewTextHandler(&logs, nil))},
+		config.Route{Name: "cut", Prefix: "/s", Upstream: up.URL})
+	resp, err := http.Get(px.URL + "/s/stream")
+	if err != nil {
+		t.Fatal(err)
+	}
+	io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	px.Close() // wait for the handler before reading the logs
+
+	want := `level=ERROR msg="httputil: ReverseProxy read error during body copy: unexpected EOF" route=cut`
+	if !strings.Contains(logs.String(), want) {
+		t.Errorf("structured log lacks %s:\n%s", want, logs.String())
+	}
+	if std.String() != "" {
+		t.Errorf("written to the standard logger:\n%s", std.String())
+	}
+}
+
+// syncBuffer is a bytes.Buffer safe for a handler goroutine to log into
+// while the test reads it.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
 }
 
 // Item 15: many simultaneous requests into a real SQLite store: every seq
