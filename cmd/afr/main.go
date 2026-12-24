@@ -6,7 +6,7 @@
 //	afr stats   SESSION            latency, sizes and token usage of one session
 //	afr diff    A B                where two sessions diverge
 //	afr mock    -addr :9090        run the mock LLM server for local development
-//	afr version                    print the version
+//	afr version                    print the version, commit and build date
 package main
 
 import (
@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"syscall"
 	"time"
 
@@ -34,8 +35,26 @@ const (
 	defaultConfig = "afr.yaml"
 )
 
-// version is overridden at build time with -ldflags "-X main.version=...".
-var version = "0.1.0-dev"
+// Set at build time by the release workflow and the Dockerfile, with
+// -ldflags "-X main.version=... -X main.commit=... -X main.date=...".
+var (
+	version = "dev"
+	commit  = ""
+	date    = ""
+)
+
+// versionText describes a build. "go install ...@v0.1.0" cannot stamp anything,
+// but leaves the version in the build info, with the checksum of the module. A
+// local "go build" has no checksum there and stays "dev".
+func versionText(version, commit, date string, info *debug.BuildInfo) string {
+	if version == "dev" && info != nil && info.Main.Sum != "" {
+		version = info.Main.Version
+	}
+	if commit == "" {
+		return "afr " + version
+	}
+	return fmt.Sprintf("afr %s (commit %s, built %s)", version, commit, date)
+}
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
@@ -64,7 +83,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "mock":
 		err = cmdMock(args[1:], logger)
 	case "version", "-v", "--version":
-		fmt.Fprintf(stdout, "afr %s\n", version)
+		info, _ := debug.ReadBuildInfo()
+		fmt.Fprintln(stdout, versionText(version, commit, date, info))
 	case "help", "-h", "--help":
 		usage(stdout)
 	default:
@@ -96,7 +116,7 @@ Commands:
   stats     Show one session's latency, sizes and token usage
   diff      Show where two sessions diverge, field by field
   mock      Run a mock LLM server (OpenAI- and Anthropic-style endpoints)
-  version   Print the version
+  version   Print the version, commit and build date
 
 Run "afr <command> -h" for command flags.
 `)

@@ -45,3 +45,24 @@ jobs:
 
       - name: replay claim race (repeated)
         run: go test -race -run 'Concurrent' -count=20 ./internal/replay/
+
+  # Builds the image so that it cannot rot. Nothing is published.
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: docker build
+        run: docker build --build-arg VERSION=ci --build-arg COMMIT="$GITHUB_SHA" --build-arg DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)" -t afr .
+
+      - name: the container runs, is not root, and can write to its volume
+        run: |
+          docker run --rm afr version
+          test "$(docker inspect -f '{{.Config.User}}' afr)" != ""
+          cp afr.example.yaml afr.yaml
+          docker run -d --name rec -p 8080:8080 -v afr-data:/data -v "$PWD/afr.yaml:/etc/afr.yaml:ro" \
+            afr record -config /etc/afr.yaml -listen 0.0.0.0:8080 -session ci
+          for i in $(seq 1 20); do curl -fs http://127.0.0.1:8080/_afr/health && break; sleep 1; done
+          docker stop rec
+          docker logs rec
+          docker run --rm -v afr-data:/data afr sessions | grep ci

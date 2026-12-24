@@ -1,0 +1,48 @@
+# Runs only when a version tag is pushed: tests, cross-compiles, and attaches
+# the binaries and their checksums to a GitHub Release.
+name: release
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
+
+permissions:
+  contents: write # to create the release
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: go test
+        run: go test ./...
+
+      - name: build
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          flags="-s -w -X main.version=$GITHUB_REF_NAME -X main.commit=$GITHUB_SHA -X main.date=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          for target in windows/amd64 linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
+            os="${target%/*}" arch="${target#*/}" ext=""
+            if [ "$os" = windows ]; then ext=.exe; fi
+            GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags "$flags" -o "dist/afr_${GITHUB_REF_NAME}_${os}_${arch}${ext}" ./cmd/afr
+          done
+          cd dist
+          sha256sum afr_* > checksums.txt
+          cat checksums.txt
+          "./afr_${GITHUB_REF_NAME}_linux_amd64" version
+
+      # gh is preinstalled on GitHub's runners. A tag like v0.2.0-rc.1 makes a
+      # pre-release, which "latest" links skip.
+      - name: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pre=""
+          case "$GITHUB_REF_NAME" in *-*) pre=--prerelease ;; esac
+          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --generate-notes --title "afr $GITHUB_REF_NAME" $pre

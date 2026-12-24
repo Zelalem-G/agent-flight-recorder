@@ -1,0 +1,6 @@
+# Only the Go sources are needed. Never send recordings, config or keys.
+*
+!go.mod
+!go.sum
+!cmd
+!internal
