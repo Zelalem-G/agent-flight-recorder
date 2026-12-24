@@ -284,7 +284,7 @@ func TestReplaySessionSelection(t *testing.T) {
 		want []string
 	}{
 		{"nope", []string{`no session named "nope"`}},
-		{"demo", []string{`"demo" matches 2 sessions`, "1", "2", "-session ID"}},
+		{"demo", []string{`"demo" matches 2 sessions`, "1", "2", "a session ID"}},
 		{"99", []string{"session 99", "not found"}},
 		{"broken", []string{"session 4", "no replayable interactions", "incomplete"}},
 		{"5", []string{"session 5", "no replayable interactions"}},

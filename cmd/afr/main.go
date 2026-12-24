@@ -3,6 +3,8 @@
 //	afr record  -config afr.yaml   run the proxy, forwarding and recording traffic
 //	afr sessions [show ID [SEQ]]   inspect recorded sessions
 //	afr replay  -session ID|NAME   serve a recorded session's responses, offline
+//	afr stats   SESSION            latency, sizes and token usage of one session
+//	afr diff    A B                where two sessions diverge
 //	afr mock    -addr :9090        run the mock LLM server for local development
 //	afr version                    print the version
 package main
@@ -52,6 +54,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		err = cmdReplay(args[1:], stdout, logger)
 	case "sessions":
 		err = cmdSessions(args[1:], stdout)
+	case "stats":
+		err = cmdStats(args[1:], stdout)
+	case "diff":
+		return cmdDiff(args[1:], stdout, stderr) // has its own exit codes
 	case "mock":
 		err = cmdMock(args[1:], logger)
 	case "version", "-v", "--version":
@@ -84,6 +90,8 @@ Commands:
   record    Run the proxy, forwarding requests upstream and recording them
   sessions  List recorded sessions, or show one session's interactions
   replay    Serve a recorded session's responses; never calls an upstream
+  stats     Show one session's latency, sizes and token usage
+  diff      Show where two sessions diverge, field by field
   mock      Run a mock LLM server (OpenAI- and Anthropic-style endpoints)
   version   Print the version
 

@@ -6,10 +6,8 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"io/fs"
 	"log/slog"
 	"net"
-	"os"
 	"strconv"
 	"strings"
 
@@ -28,6 +26,7 @@ func cmdReplay(args []string, stdout io.Writer, logger *slog.Logger) error {
 	cfgPath := fset.String("config", "afr.yaml", "YAML config: only listen, redact and limits are used")
 	listen := fset.String("listen", "", "listen address (overrides the config file)")
 	timingFlag := fset.String("timing", "fast", "streamed responses: fast (whole body at once) or original (recorded chunk pacing)")
+	asJSON := fset.Bool("json", false, "print the end-of-run summary as JSON instead of text")
 	if err := fset.Parse(args); err != nil {
 		return err
 	}
@@ -50,10 +49,7 @@ func cmdReplay(args []string, stdout io.Writer, logger *slog.Logger) error {
 		cfg.Listen = *listen
 	}
 
-	if _, err := os.Stat(*dbPath); errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("database %s does not exist (record a session first, or pass -db)", *dbPath)
-	}
-	st, err := store.OpenReadOnly(*dbPath)
+	st, err := openForReading(*dbPath)
 	if err != nil {
 		return err
 	}
@@ -92,17 +88,44 @@ func cmdReplay(args []string, stdout io.Writer, logger *slog.Logger) error {
 	serveErr := serve(ln, h, logger)
 
 	s := h.Stats()
-	fmt.Fprintf(stdout, "Replay summary (session %d %q):\n", sess.ID, sess.Name)
-	fmt.Fprintf(stdout, "  requests served: %d\n", s.Requests)
-	fmt.Fprintf(stdout, "  hits:            %d\n", s.Hits)
-	fmt.Fprintf(stdout, "  misses:          %d\n", s.Misses)
-	fmt.Fprintf(stdout, "  unused:          %d of %d recordings\n", s.Unused, s.Total)
-
+	if err := printReplaySummary(stdout, sessionRef{sess.ID, sess.Name}, s, h.Misses(), *asJSON); err != nil {
+		return err
+	}
 	if serveErr != nil {
 		return serveErr
 	}
 	if s.Misses > 0 {
 		return fmt.Errorf("replay: %d request(s) had no recording in session %d", s.Misses, sess.ID)
+	}
+	return nil
+}
+
+// replayOutput is the --json form of the end-of-run summary.
+type replayOutput struct {
+	Session        sessionRef    `json:"session"`
+	Requests       int           `json:"requests"`
+	Hits           int           `json:"hits"`
+	Misses         int           `json:"misses"`
+	Unused         int           `json:"unused"`
+	Recordings     int           `json:"recordings"`
+	DistinctMisses []replay.Miss `json:"distinct_misses"`
+}
+
+func printReplaySummary(w io.Writer, sess sessionRef, s replay.Stats, misses []replay.Miss, asJSON bool) error {
+	if asJSON {
+		return printJSON(w, replayOutput{sess, s.Requests, s.Hits, s.Misses, s.Unused, s.Total,
+			append([]replay.Miss{}, misses...)})
+	}
+	fmt.Fprintf(w, "Replay summary (session %d %q):\n", sess.ID, sess.Name)
+	fmt.Fprintf(w, "  requests served: %d\n", s.Requests)
+	fmt.Fprintf(w, "  hits:            %d\n", s.Hits)
+	fmt.Fprintf(w, "  misses:          %d\n", s.Misses)
+	fmt.Fprintf(w, "  unused:          %d of %d recordings\n", s.Unused, s.Total)
+	if len(misses) > 0 {
+		fmt.Fprintln(w, "Distinct misses:")
+		for _, m := range misses {
+			fmt.Fprintf(w, "  %s\n", m.Summary())
+		}
 	}
 	return nil
 }
@@ -118,7 +141,7 @@ func resolveSession(ctx context.Context, st *store.Store, ref string) (*store.Se
 	if id, perr := strconv.ParseInt(ref, 10, 64); perr == nil && id > 0 {
 		for _, s := range byName {
 			if s.ID != id {
-				return nil, fmt.Errorf("-session %q is ambiguous: it is session ID %d and also the name of session %d; rename one, or pass the other's ID",
+				return nil, fmt.Errorf("%q is ambiguous: it is session ID %d and also the name of session %d; rename one, or pass the other's ID",
 					ref, id, s.ID)
 			}
 		}
@@ -138,7 +161,7 @@ func resolveSession(ctx context.Context, st *store.Store, ref string) (*store.Se
 		return &byName[0], nil
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "session name %q matches %d sessions; pass -session ID instead:", ref, len(byName))
+	fmt.Fprintf(&b, "session name %q matches %d sessions; pass a session ID instead:", ref, len(byName))
 	for _, s := range byName {
 		fmt.Fprintf(&b, "\n  ID %d, started %s, %d requests", s.ID, s.StartedAt.Local().Format("2006-01-02 15:04:05"), s.Requests)
 	}

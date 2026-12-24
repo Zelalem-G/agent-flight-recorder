@@ -128,3 +128,29 @@ func (s *Store) RecordedRequest(ctx context.Context, id int64) (seq int, query s
 		`SELECT seq, query, request_body FROM interactions WHERE id = ?`, id).Scan(&seq, &query, &body)
 	return seq, query, body, err
 }
+
+// OutlineRow is an interaction without its headers and bodies.
+type OutlineRow struct {
+	ID         int64
+	Seq        int
+	DurationMs int64
+}
+
+// Outline lists a session's interactions in seq order without loading them.
+func (s *Store) Outline(ctx context.Context, sessionID int64) ([]OutlineRow, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, seq, duration_ms FROM interactions WHERE session_id = ? ORDER BY seq`, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []OutlineRow
+	for rows.Next() {
+		var r OutlineRow
+		if err := rows.Scan(&r.ID, &r.Seq, &r.DurationMs); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}

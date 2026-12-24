@@ -518,21 +518,34 @@ const interactionCols = `id, session_id, seq, route, method, path, query, upstre
 
 // ListInteractions returns a session's interactions in arrival order.
 func (s *Store) ListInteractions(ctx context.Context, sessionID int64) ([]Interaction, error) {
+	var out []Interaction
+	err := s.EachInteraction(ctx, sessionID, func(ix *Interaction) error {
+		out = append(out, *ix)
+		return nil
+	})
+	return out, err
+}
+
+// EachInteraction calls fn for each of a session's interactions in arrival
+// order, holding one at a time in memory. fn must not use the Store: its
+// only connection is busy.
+func (s *Store) EachInteraction(ctx context.Context, sessionID int64, fn func(*Interaction) error) error {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT `+interactionCols+` FROM interactions WHERE session_id = ? ORDER BY seq`, sessionID)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer rows.Close()
-	var out []Interaction
 	for rows.Next() {
 		ix, err := scanInteraction(rows)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		out = append(out, *ix)
+		if err := fn(ix); err != nil {
+			return err
+		}
 	}
-	return out, rows.Err()
+	return rows.Err()
 }
 
 // GetInteraction returns one interaction by session and sequence number,
