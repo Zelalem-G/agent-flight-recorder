@@ -83,6 +83,11 @@ def main():
     sys.stdout.reconfigure(encoding="utf-8")  # answers contain characters old Windows consoles lack
     sys.stderr.reconfigure(encoding="utf-8")
 
+    try:
+        urllib.request.urlopen(f"{AFR_URL}/_afr/health", timeout=5).close()
+    except urllib.error.URLError:
+        sys.exit(f"Cannot reach AFR at {AFR_URL}. Start `afr record` or `afr replay` first, or set AFR_URL.")
+
     started = time.perf_counter()
     try:
         answer = run(args.question, args.system)
@@ -91,8 +96,6 @@ def main():
         sys.exit(f"The model API answered {err.status_code}: {detail or err.message}")
     except urllib.error.HTTPError as err:
         sys.exit(f"The weather API answered {err.code}: {err.read().decode(errors='replace')}")
-    except (openai.APIConnectionError, urllib.error.URLError):
-        sys.exit(f"Cannot reach AFR at {AFR_URL}. Start `afr record` or `afr replay` first, or set AFR_URL.")
     print(f"answer: {answer}")
     print(f"({time.perf_counter() - started:.2f} s)", file=sys.stderr)
 

@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -18,25 +19,31 @@ import (
 
 const agentScript = "../../examples/agent-python/agent.py"
 
-// agentPython finds a Python that can run the demo agent, or skips the test.
-// AFR_PYTHON names one, for example in a virtual environment. CI sets
-// AFR_REQUIRE_PYTHON, so that there a missing Python fails instead.
-func agentPython(t *testing.T) string {
-	t.Helper()
+// findPython looks for a Python with the openai package, once: importing it
+// takes seconds on some machines.
+var findPython = sync.OnceValue(func() string {
 	for _, name := range []string{os.Getenv("AFR_PYTHON"), "python3", "python"} {
-		if name == "" {
-			continue
-		}
-		if err := exec.Command(name, "-c", "import openai").Run(); err == nil {
+		if name != "" && exec.Command(name, "-c", "import openai").Run() == nil {
 			return name
 		}
 	}
-	const msg = "no Python with the openai package (pip install -r examples/agent-python/requirements.txt, or set AFR_PYTHON)"
-	if os.Getenv("AFR_REQUIRE_PYTHON") != "" {
-		t.Fatal(msg)
-	}
-	t.Skip(msg)
 	return ""
+})
+
+// agentPython returns a Python that can run the demo agent, or skips the
+// test. AFR_PYTHON names one, for example in a virtual environment. CI sets
+// AFR_REQUIRE_PYTHON, so that there a missing Python fails instead.
+func agentPython(t *testing.T) string {
+	t.Helper()
+	python := findPython()
+	if python == "" {
+		const msg = "no Python with the openai package (pip install -r examples/agent-python/requirements.txt, or set AFR_PYTHON)"
+		if os.Getenv("AFR_REQUIRE_PYTHON") != "" {
+			t.Fatal(msg)
+		}
+		t.Skip(msg)
+	}
+	return python
 }
 
 // runAgent runs the demo agent against AFR at addr. The Groq key is removed
