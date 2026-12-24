@@ -178,7 +178,10 @@ func Open(path string) (*Store, error) {
 func openDB(path string) (*sql.DB, error) {
 	// WAL lets `afr sessions` read while `afr record` writes; busy_timeout
 	// waits for locks instead of failing immediately.
-	dsn := "file:" + path + "?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)"
+	// synchronous=NORMAL does not wait for the disk on every commit: a crash of
+	// afr loses nothing and the file stays valid, but a power cut or a crash of
+	// the operating system can lose the last recordings.
+	dsn := "file:" + path + "?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)"
 	if path == ":memory:" {
 		dsn = "file::memory:?_pragma=foreign_keys(1)"
 	}

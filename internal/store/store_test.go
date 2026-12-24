@@ -226,3 +226,24 @@ func TestSessionRecorderCountsFailures(t *testing.T) {
 		t.Errorf("after End: %+v", got)
 	}
 }
+
+// FULL waits for the disk on every recording, which costs milliseconds each.
+// NORMAL needs WAL: without it, a power cut could damage the file.
+func TestRecordingDoesNotWaitForTheDisk(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "afr.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	var journal string
+	var synchronous int
+	if err := st.db.QueryRow("PRAGMA journal_mode").Scan(&journal); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.db.QueryRow("PRAGMA synchronous").Scan(&synchronous); err != nil {
+		t.Fatal(err)
+	}
+	if journal != "wal" || synchronous != 1 {
+		t.Errorf("journal_mode %s, synchronous %d; want wal and 1 (NORMAL)", journal, synchronous)
+	}
+}
