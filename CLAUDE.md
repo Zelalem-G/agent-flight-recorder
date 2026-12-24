@@ -28,7 +28,7 @@ go test ./... && go vet ./... && gofmt -l .   # gofmt must print nothing; CI add
 ## Binding decisions
 
 - **Routing:** longest prefix wins, on segment boundaries; prefix stripped; escaped path preserved (`x%2Fy` stays).
-- **SQLite:** `modernc.org/sqlite` (no cgo). One connection, WAL, `busy_timeout`. Version in `PRAGMA user_version`; `migrations[i]` upgrades v*i* to v*i+1* in its own transaction. Never edit a released step. Schema: v3. `synchronous` stays FULL (about 100 recordings/s).
+- **SQLite:** `modernc.org/sqlite` (no cgo). One connection, WAL, `busy_timeout`. Version in `PRAGMA user_version`; `migrations[i]` upgrades v*i* to v*i+1* in its own transaction. Never edit a released step. Schema: v3. `synchronous=NORMAL`: a power cut can lose the last ones.
 - **Sessions:** one `afr record` run = one session. Bind the port first.
 - **Shutdown:** wait 5 s; `MarkShutdown` + `Server.Close`; `Wait` up to 10 s; end session; close store last.
 - **Interactions:** `seq` = arrival order (atomic). Recording is synchronous (deferred).

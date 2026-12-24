@@ -69,4 +69,4 @@ your process.
 - It does not remove secrets from bodies, only from headers and query parameters.
 - Recordings are SQLite files: easy to query, but not readable in a pull request.
 - No pytest plugin, no web UI, no fuzzy matching, no price list.
-- Recording is slow for load tests: see [the numbers](benchmarks.md).
+- It is not a load-testing tool: see [the numbers](benchmarks.md).

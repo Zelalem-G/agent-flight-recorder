@@ -15,6 +15,9 @@ API keys are never written to disk: `Authorization`, `X-Api-Key`, `Api-Key`, `X-
 the `key`/`api_key`/`apikey`/`access_token`/`token`/`appid` query parameters, and anything listed under `redact`,
 are replaced with `[REDACTED]`.
 
+Recordings survive a crash of `afr`. After a power cut, the last few can be missing
+([why](benchmarks.md#durability-and-what-it-costs)).
+
 > [!WARNING]
 > Bodies are stored as they are. A recording contains your prompts, the tool results and the API's answers,
 > so treat a `.db` file like a log that may hold sensitive data. `.gitignore` in this repository excludes

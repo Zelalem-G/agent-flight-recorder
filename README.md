@@ -13,11 +13,11 @@ behaviour changes, tells you which JSON field changed.**
 | Tokens used | 471 and 473 | 0 |
 | API key, internet | needed | not needed |
 
-Added to each request, median of 5 runs (range): **0.21 ms** (0.17 to 0.29) when AFR only forwards, **9.12 ms** (8.46 to
-9.40) when it records, because every recording is synced to disk. Measured with a 64-bit build (`GOARCH=amd64`).
+Added to each request, median of 5 runs (range): **0.16 ms** (0.14 to 0.23) when AFR only forwards, **0.46 ms** (0.41 to
+0.63) when it records.
 
-<sub>All numbers are from one laptop: Windows 11 Pro, Intel Core i7-8665U, 16 GB RAM. The agent ran on a 32-bit build
-(`GOARCH=386`) over a slow home connection. [Every number, and how to reproduce it](docs/benchmarks.md).</sub>
+<sub>All numbers are from one laptop: Windows 11 Pro, Intel Core i7-8665U, 16 GB RAM, with a 32-bit build
+(`GOARCH=386`). The live runs used a slow home connection. [Every number, and how to reproduce it](docs/benchmarks.md).</sub>
 
 ## Quick start
 
