@@ -26,6 +26,23 @@ func BodyHash(body []byte) string {
 }
 
 func canonicalJSON(body []byte) ([]byte, bool) {
+	v, ok := DecodeJSON(body)
+	if !ok {
+		return nil, false
+	}
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil { // encoding/json sorts map keys
+		return nil, false
+	}
+	return bytes.TrimRight(buf.Bytes(), "\n"), true
+}
+
+// DecodeJSON parses a body that is matched as JSON: one object or array,
+// without repeated keys. Numbers are json.Number, exactly as written. It
+// returns false for any other body, which is matched byte for byte.
+func DecodeJSON(body []byte) (any, bool) {
 	trimmed := bytes.TrimSpace(body)
 	if len(trimmed) == 0 || (trimmed[0] != '{' && trimmed[0] != '[') {
 		return nil, false
@@ -44,13 +61,7 @@ func canonicalJSON(body []byte) ([]byte, bool) {
 	if _, err := dec.Token(); err != io.EOF { // reject trailing content
 		return nil, false
 	}
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(v); err != nil { // encoding/json sorts map keys
-		return nil, false
-	}
-	return bytes.TrimRight(buf.Bytes(), "\n"), true
+	return v, true
 }
 
 // hasDuplicateKeys reports whether any JSON object in b repeats a key.
