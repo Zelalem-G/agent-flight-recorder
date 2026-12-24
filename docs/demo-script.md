@@ -15,10 +15,17 @@ crop to one window. The Snipping Tool built into Windows 11 (`Win+Shift+R`) is e
 - Two tabs, not two panes: panes halve the width. Rename them `AFR` and `agent`.
 - Turn on Do Not Disturb. Hide the taskbar and the prompt path (see `prompt` below).
 
-**In both tabs**, from an empty folder that has `afr.yaml` (copy `afr.example.yaml`):
+**In both tabs**, in the same empty folder:
 
 ```powershell
 function prompt { "> " }
+```
+
+**In the `AFR` tab**, make a config with one route. With `afr.example.yaml`, the list of routes fills half the
+screen:
+
+```powershell
+"listen: 127.0.0.1:8080`nroutes:`n  - {name: mock, prefix: /mock, upstream: 'http://127.0.0.1:9090'}" | Out-File -Encoding ascii afr.yaml
 ```
 
 **In the `agent` tab**, paste the "agent", a function that sends one question and prints the answer or the
@@ -106,5 +113,5 @@ It prints `1`. Say: *"So CI fails when your agent's behaviour changes. Link belo
 | You see | Do this |
 |---|---|
 | Nothing after `ask` | AFR is not running in the other tab |
-| `session name "demo" is used by 2 sessions`, or similar | `Remove-Item demo.db`, and record again |
+| `session name "demo" matches 2 sessions` | `Remove-Item demo.db`, and record again |
 | The first `ask` prints an error about the upstream | Start `afr mock` |

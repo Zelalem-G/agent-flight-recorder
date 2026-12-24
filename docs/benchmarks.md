@@ -14,7 +14,7 @@ Everything was measured twice: with `GOARCH=amd64`, which is what the release bi
 `GOARCH=386`, because this machine's Go toolchain is the **32-bit** one, `windows/386`. The 32-bit numbers are as
 valid, but a build of your own is probably 64-bit.
 
-Reproduce them from a clone; nothing but Go is needed. It took about 7 minutes per architecture here:
+Reproduce them from a clone; nothing but Go is needed. It took about 10 minutes per architecture here:
 
 ```sh
 go run ./tools/loadtest

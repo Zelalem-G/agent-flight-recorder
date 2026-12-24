@@ -1,6 +1,6 @@
 # Agent Flight Recorder (AFR)
 
-Go proxy: records agent <-> API traffic to SQLite (`afr record`), serves it back offline (`afr replay`). Deliverable: public GitHub repo.
+Go proxy: records agent <-> API traffic to SQLite (`afr record`), serves it back offline (`afr replay`). Public GitHub repo.
 
 ## Status
 
@@ -28,7 +28,7 @@ go test ./... && go vet ./... && gofmt -l .   # gofmt must print nothing; CI add
 ## Binding decisions
 
 - **Routing:** longest prefix wins, on segment boundaries; prefix stripped; escaped path preserved (`x%2Fy` stays).
-- **SQLite:** `modernc.org/sqlite` (no cgo). One connection, WAL, `busy_timeout`. Version in `PRAGMA user_version`; `migrations[i]` upgrades v*i* to v*i+1* in its own transaction. Never edit a released step. Schema: v3. `synchronous` stays FULL: about 100 recordings/s, 0.44 instead of 7 ms with NORMAL.
+- **SQLite:** `modernc.org/sqlite` (no cgo). One connection, WAL, `busy_timeout`. Version in `PRAGMA user_version`; `migrations[i]` upgrades v*i* to v*i+1* in its own transaction. Never edit a released step. Schema: v3. `synchronous` stays FULL (about 100 recordings/s).
 - **Sessions:** one `afr record` run = one session. Bind the port first.
 - **Shutdown:** wait 5 s; `MarkShutdown` + `Server.Close`; `Wait` up to 10 s; end session; close store last.
 - **Interactions:** `seq` = arrival order (atomic). Recording is synchronous (deferred).
@@ -63,7 +63,7 @@ go test ./... && go vet ./... && gofmt -l .   # gofmt must print nothing; CI add
 
 - **Paths** (`match.Paths`): diff syntax plus `[*]`; a path covers its subtree. `Strip` before hashing must agree with `diff.Ignore` after a diff (`TestIgnoringAgreesWithMatching`).
 - **`match.ignore_request_paths`** (default empty): stored fingerprints stay raw; replay recomputes its index at startup. `afr diff` uses it too.
-- **`diff.ignore_response_paths`** adds to `compare.DefaultIgnoreResponsePaths` (seen in live calls; never token counts). Never affects replay.
+- **`diff.ignore_response_paths`** adds to `compare.DefaultIgnoreResponsePaths` (never token counts). Never affects replay.
 - **`examples/agent-python`:** pinned deps. Tests need `openai` (`AFR_PYTHON`; CI sets `AFR_REQUIRE_PYTHON`). `TestLiveGroqAgent` is opt-in: `AFR_LIVE=1` and `GROQ_API_KEY`, never in CI.
 
 ## Releasing (C7)
