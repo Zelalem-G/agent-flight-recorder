@@ -8,8 +8,8 @@ One milestone per branch (`feat/cN-<topic>`), merged to `main` when done. Commit
 
 | Milestone | Scope | Status |
 |---|---|---|
-| C0-C4 | Proxy, mock, recording, `afr sessions`, strict replay, chunk timing | Done (`main`) |
-| C5 | Divergence report, `afr stats`, `afr diff` | Done (`feat/c5-insight`) |
+| C0-C4 | Proxy, mock, recording, `afr sessions`, strict replay, chunk timing | Done |
+| C5 | Divergence report, `afr stats`, `afr diff` | Done |
 | C6-C7 | Python demo agent, docs | Next |
 | Later | Read-only REST API; JSON paths to ignore in matching | Planned |
 
