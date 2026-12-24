@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"compress/gzip"
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -161,20 +162,49 @@ func TestRecordsUpstreamFailure(t *testing.T) {
 	}
 }
 
+// firstSavedLast holds back the recording with seq 1 until the others are
+// saved, as can happen by chance: the proxy records after the client has its
+// response, so a later request can overtake.
+type firstSavedLast struct {
+	others sync.WaitGroup
+	saved  chan *store.Interaction
+}
+
+func (f *firstSavedLast) Record(_ context.Context, ix *store.Interaction) error {
+	if ix.Seq == 1 {
+		f.others.Wait()
+		f.saved <- ix
+		return nil
+	}
+	f.saved <- ix
+	f.others.Done()
+	return nil
+}
+
 func TestSequenceNumbersFollowArrivalOrder(t *testing.T) {
+	const n = 3
 	up := newMock(t)
-	rec := &memRecorder{}
+	rec := &firstSavedLast{saved: make(chan *store.Interaction, n)}
+	rec.others.Add(n - 1)
 	px := newRecordingProxy(t, rec, config.Route{Name: "mock", Prefix: "/mock", Upstream: up.URL})
-	for i := 0; i < 3; i++ {
-		resp, err := http.Get(px.URL + "/mock/v1/models")
+	// One connection per request: on a shared one, the next request would wait
+	// for the recording that is held back.
+	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}, Timeout: 10 * time.Second}
+	for i := 1; i <= n; i++ {
+		resp, err := client.Get(fmt.Sprintf("%s/mock/v1/models?request=%d", px.URL, i))
 		if err != nil {
 			t.Fatal(err)
 		}
 		resp.Body.Close()
 	}
-	for i, ix := range rec.all() {
-		if ix.Seq != i+1 {
-			t.Errorf("interaction %d has seq %d", i, ix.Seq)
+	for range n {
+		select {
+		case ix := <-rec.saved:
+			if want := fmt.Sprintf("request=%d", ix.Seq); ix.Query != want {
+				t.Errorf("seq %d was given to %q, want %q", ix.Seq, ix.Query, want)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("a recording is missing")
 		}
 	}
 }
