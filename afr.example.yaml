@@ -19,6 +19,19 @@ routes:
     prefix: /anthropic
     upstream: https://api.anthropic.com
 
+  # The next three are for examples/agent-python.
+  - name: groq
+    prefix: /groq
+    upstream: https://api.groq.com/openai
+
+  - name: geocoding
+    prefix: /geocoding
+    upstream: https://geocoding-api.open-meteo.com
+
+  - name: weather
+    prefix: /weather
+    upstream: https://api.open-meteo.com
+
 # Optional: extra secrets to replace with [REDACTED] in recordings, on top of
 # the built-in lists (Authorization, X-Api-Key, cookies, ?key=, ?appid=, ...).
 # redact:
@@ -31,3 +44,19 @@ routes:
 # limits:
 #   max_request_body_bytes: 33554432
 #   max_response_body_bytes: 33554432
+
+# Optional: request body fields to ignore when matching, in replay and in
+# `afr diff`. Use it for fields that are new on every run, such as request IDs
+# and timestamps. [*] is any array item. No re-recording is needed after a
+# change. These two are for comparing live runs of examples/agent-python: the
+# model makes up a new ID for each tool call.
+# match:
+#   ignore_request_paths:
+#     - messages[*].tool_calls[*].id
+#     - messages[*].tool_call_id
+
+# Optional: more response fields for `afr diff` to ignore, on top of the
+# built-in list (id, created, usage.total_time, ...).
+# diff:
+#   ignore_response_paths:
+#     - metadata.trace_id

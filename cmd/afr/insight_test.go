@@ -2,6 +2,10 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -177,7 +181,7 @@ func TestDiffCommand(t *testing.T) {
 	const want = "a a.id a.last_seq a.latency_ms a.name a.requests b b.id b.last_seq b.latency_ms b.name b.requests" +
 		" deltas deltas.latency_ms deltas.requests deltas.tokens deltas.tokens.input deltas.tokens.input.a deltas.tokens.input.b deltas.tokens.input.delta" +
 		" deltas.tokens.output deltas.tokens.output.a deltas.tokens.output.b deltas.tokens.output.delta deltas.tokens.positions" +
-		" deltas.tokens.total deltas.tokens.total.a deltas.tokens.total.b deltas.tokens.total.delta identical missing_in_a missing_in_b positions" +
+		" deltas.tokens.total deltas.tokens.total.a deltas.tokens.total.b deltas.tokens.total.delta identical ignored_differences ignored_differences.requests ignored_differences.responses missing_in_a missing_in_b positions" +
 		" request_differences request_differences.count request_differences.first request_differences.first.differences" +
 		" request_differences.first.differences[].kind request_differences.first.differences[].new request_differences.first.differences[].old" +
 		" request_differences.first.differences[].part request_differences.first.differences[].path request_differences.first.seq" +
@@ -202,5 +206,70 @@ func TestDiffErrorsExit2(t *testing.T) {
 	}
 	if _, _, code := runCLI(t, "diff", "-h"); code != 0 {
 		t.Errorf("diff -h: code %d", code)
+	}
+}
+
+// Built-in volatile fields are ignored but counted; -no-ignore shows them.
+func TestDiffIgnoresVolatileFields(t *testing.T) {
+	n := 0
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n++
+		fmt.Fprintf(w, `{"id":"resp-%d","created":%d,"usage":{"total_time":%d},"answer":"same"}`, n, n, n)
+	}))
+	defer up.Close()
+	dir := t.TempDir()
+	cfgPath, db := writeConfig(t, dir, up.URL), filepath.Join(dir, "afr.db")
+	body := func(rid string) []call { return []call{{"POST", "/up/x", `{"rid":"` + rid + `","q":1}`, false}} }
+	recordSession(t, cfgPath, db, "one", body("a"))
+	recordSession(t, cfgPath, db, "two", body("b"))
+
+	out, _, code := runCLI(t, "diff", "one", "two", "-db", db, "-config", cfgPath)
+	contains(t, "request difference", out, "rid changed")
+	if code != 1 {
+		t.Errorf("code %d", code)
+	}
+
+	raw, _ := os.ReadFile(cfgPath)
+	cfg2 := filepath.Join(dir, "ignore.yaml")
+	if err := os.WriteFile(cfg2, append(raw, "match:\n  ignore_request_paths: [rid]\n"...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, stderr, code := runCLI(t, "diff", "one", "two", "-db", db, "-config", cfg2)
+	if code != 0 {
+		t.Errorf("only ignored fields differ: code %d\n%s%s", code, out, stderr)
+	}
+	contains(t, "ignored", out, "3 volatile fields ignored in responses", "1 in requests", "-no-ignore")
+
+	out, _, code = runCLI(t, "diff", "one", "two", "-db", db, "-config", cfg2, "--no-ignore")
+	if code != 1 || strings.Contains(out, "ignored") {
+		t.Errorf("--no-ignore: code %d\n%s", code, out)
+	}
+	contains(t, "no-ignore", out, "rid changed")
+
+	if _, stderr, code := runCLI(t, "diff", "one", "two", "-db", db, "-config", cfgPath+".missing"); code != 2 || stderr == "" {
+		t.Errorf("a config that was asked for but is missing: code %d %s", code, stderr)
+	}
+}
+
+func TestReplayIgnorePathsAndHideValuesFlags(t *testing.T) {
+	cfgPath, db := recordTwo(t, []call{{"POST", chat, `{"rid":"r1","model":"m","messages":[{"role":"user","content":"PRIVATE one"}]}`, false}}, nil)
+	raw, _ := os.ReadFile(cfgPath)
+	if err := os.WriteFile(cfgPath, append(raw, "match:\n  ignore_request_paths: [rid]\n"...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, format := range []string{"-json=false", "-json=true"} {
+		addr, stop := runReplay(t, "-config", cfgPath, "-db", db, "-session", "one", "-hide-values", format)
+		waitHealthy(t, addr)
+		hit := send(t, addr, call{"POST", chat, `{"rid":"r2","model":"m","messages":[{"role":"user","content":"PRIVATE one"}]}`, false})
+		if hit.header.Get("X-AFR-Replay") != "hit" {
+			t.Errorf("want a hit, got %s", hit.body)
+		}
+		miss := send(t, addr, call{"POST", chat, `{"rid":"r2","model":"m","messages":[{"role":"user","content":"PRIVATE two"}]}`, false})
+		_, stdout, stderr := stop()
+		if all := string(miss.body) + stdout + stderr; strings.Contains(all, "PRIVATE") {
+			t.Errorf("a value was shown:\n%s", all)
+		}
+		contains(t, "404 body", string(miss.body), "messages[0].content", "[11 characters, sha256 ")
+		contains(t, "stdout", stdout, "messages[0].content")
 	}
 }

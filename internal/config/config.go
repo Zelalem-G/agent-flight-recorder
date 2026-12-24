@@ -11,6 +11,8 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/Zelalem-G/agent-flight-recorder/internal/match"
 )
 
 // DefaultListen is used when the config file does not set "listen".
@@ -29,6 +31,22 @@ type Config struct {
 	Redact Redact `yaml:"redact"`
 	// Limits caps how much of each body is recorded.
 	Limits Limits `yaml:"limits"`
+	// Match changes which requests replay treats as the same.
+	Match Match `yaml:"match"`
+	// Diff changes what `afr diff` reports.
+	Diff Diff `yaml:"diff"`
+}
+
+// Match holds the JSON paths left out of request bodies before matching.
+// Recordings are not changed, so the list can be edited after recording.
+type Match struct {
+	IgnoreRequestPaths []string `yaml:"ignore_request_paths"`
+}
+
+// Diff holds the JSON paths `afr diff` ignores in responses, on top of the
+// built-in list (compare.DefaultIgnoreResponsePaths).
+type Diff struct {
+	IgnoreResponsePaths []string `yaml:"ignore_response_paths"`
 }
 
 // Redact lists extra secrets to remove from recordings, on top of the
@@ -99,6 +117,12 @@ func Parse(data []byte) (*Config, error) {
 func (c *Config) Validate() error {
 	if err := c.validateRedact(); err != nil {
 		return err
+	}
+	if _, err := match.ParsePaths(c.Match.IgnoreRequestPaths); err != nil {
+		return fmt.Errorf("match.ignore_request_paths: %w", err)
+	}
+	if _, err := match.ParsePaths(c.Diff.IgnoreResponsePaths); err != nil {
+		return fmt.Errorf("diff.ignore_response_paths: %w", err)
 	}
 	if c.Limits.MaxRequestBodyBytes < 0 || c.Limits.MaxResponseBodyBytes < 0 {
 		return errors.New("limits: body limits must be positive byte counts")

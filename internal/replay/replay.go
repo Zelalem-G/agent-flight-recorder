@@ -49,6 +49,12 @@ type Options struct {
 	MaxRequestBodyBytes int64
 	// Timing says how streamed bodies are paced. "" means TimingFast.
 	Timing Timing
+	// IgnoreRequestPaths are removed from request bodies, recorded and
+	// received, before matching. The recording itself is not changed.
+	IgnoreRequestPaths match.Paths
+	// HideValues replaces the values in miss reports with their length and a
+	// short hash, for logs that other people can read.
+	HideValues bool
 }
 
 // Timing is how a streamed recording is written back.
@@ -89,6 +95,8 @@ type Handler struct {
 	redactor  *redact.Redactor
 	maxReq    int64
 	timing    Timing
+	ignore    match.Paths
+	differ    diff.Options
 
 	noChunksOnce sync.Once // logs the first streamed recording without chunk timing
 
@@ -115,10 +123,6 @@ func New(ctx context.Context, db *store.Store, sessionID int64, opts Options) (*
 	if _, err := ParseTiming(string(timing)); err != nil {
 		return nil, err
 	}
-	idx, err := db.ReplayIndex(ctx, sessionID)
-	if err != nil {
-		return nil, fmt.Errorf("load replay index: %w", err)
-	}
 	h := &Handler{
 		logger:    opts.Logger,
 		db:        db,
@@ -126,7 +130,8 @@ func New(ctx context.Context, db *store.Store, sessionID int64, opts Options) (*
 		redactor:  redact.New(nil, opts.SecretQueryParams),
 		maxReq:    opts.MaxRequestBodyBytes,
 		timing:    timing,
-		index:     idx,
+		ignore:    opts.IgnoreRequestPaths,
+		differ:    diff.Options{HideValues: opts.HideValues},
 		claimed:   map[string]int{},
 		missIndex: map[string]int{},
 	}
@@ -136,10 +141,37 @@ func New(ctx context.Context, db *store.Store, sessionID int64, opts Options) (*
 	if h.maxReq <= 0 {
 		h.maxReq = DefaultMaxBodyBytes
 	}
-	for _, ids := range idx {
+	var err error
+	if h.index, err = h.loadIndex(ctx); err != nil {
+		return nil, fmt.Errorf("load replay index: %w", err)
+	}
+	for _, ids := range h.index {
 		h.total += len(ids)
 	}
 	return h, nil
+}
+
+// loadIndex maps each fingerprint to its recordings in seq order. The stored
+// fingerprints identify the request exactly as it was sent; with an ignore
+// list they are recomputed here from the stored requests, so changing the
+// list never needs a new recording.
+func (h *Handler) loadIndex(ctx context.Context) (map[string][]int64, error) {
+	if len(h.ignore) == 0 {
+		return h.db.ReplayIndex(ctx, h.sessionID)
+	}
+	idx := map[string][]int64{}
+	err := h.db.EachReplayable(ctx, h.sessionID, func(ix *store.Interaction) error {
+		fp := h.fingerprint(ix.Method, ix.Path, ix.Query, ix.RequestBody)
+		idx[fp] = append(idx[fp], ix.ID)
+		return nil
+	})
+	return idx, err
+}
+
+// fingerprint is the match key, without the ignored paths. With no ignore
+// list it equals the stored fingerprint.
+func (h *Handler) fingerprint(method, path, query string, body []byte) string {
+	return match.Fingerprint(method, path, query, h.ignore.Strip(body))
 }
 
 // Interactions returns how many recordings this handler can serve.
@@ -207,7 +239,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 
 	// Exactly the recorder's computation: secrets replaced, then canonical query.
 	query := match.CanonicalQuery(h.redactor.Query(req.URL.RawQuery))
-	fp := match.Fingerprint(req.Method, path, query, body)
+	fp := h.fingerprint(req.Method, path, query, body)
 
 	id, used, ok := h.claim(fp)
 	if !ok {
@@ -217,7 +249,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 
 	ix, err := h.db.InteractionByID(req.Context(), id)
-	if err == nil && (!ix.Complete || ix.Fingerprint != fp) {
+	if err == nil && (!ix.Complete || h.fingerprint(ix.Method, ix.Path, ix.Query, ix.RequestBody) != fp) {
 		err = fmt.Errorf("interaction %d is no longer a complete recording with this fingerprint", id)
 	}
 	paced := err == nil && h.timing == TimingOriginal && ix.Streamed
@@ -353,7 +385,7 @@ func (h *Handler) miss(w http.ResponseWriter, req *http.Request, status int, typ
 
 	h.logger.Warn("replay miss", "miss", n, "method", req.Method, "path", path, "fingerprint", fp,
 		"reason", d.Reason, "candidates", d.Candidates, "nearest_seq", d.NearestSeq,
-		"differences", d.DifferenceCount, "detail", d.headline)
+		"differences", d.DifferenceCount, "ignored", d.Ignored, "detail", d.headline)
 	for _, x := range d.Differences {
 		h.logger.Warn("replay difference", "miss", n, "nearest_seq", d.NearestSeq,
 			"where", x.Label(), "kind", x.Kind, "recorded", x.Old, "received", x.New)

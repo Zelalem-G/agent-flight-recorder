@@ -72,6 +72,30 @@ func (s *Store) ReplayIndex(ctx context.Context, sessionID int64) (map[string][]
 	return idx, rows.Err()
 }
 
+// EachReplayable calls fn with the request of every interaction that replay
+// may serve, in seq order, holding one body at a time in memory. Only the ID,
+// method, path, query and request body are filled in. fn must not use the
+// Store: its only connection is busy.
+func (s *Store) EachReplayable(ctx context.Context, sessionID int64, fn func(*Interaction) error) error {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, method, path, query, request_body FROM interactions
+		WHERE session_id = ? AND complete = 1 AND fingerprint <> '' ORDER BY seq`, sessionID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var ix Interaction
+		if err := rows.Scan(&ix.ID, &ix.Method, &ix.Path, &ix.Query, &ix.RequestBody); err != nil {
+			return err
+		}
+		if err := fn(&ix); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
+}
+
 // InteractionByID returns one interaction, bodies included.
 func (s *Store) InteractionByID(ctx context.Context, id int64) (*Interaction, error) {
 	row := s.db.QueryRowContext(ctx, `SELECT `+interactionCols+` FROM interactions WHERE id = ?`, id)

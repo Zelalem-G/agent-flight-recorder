@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/Zelalem-G/agent-flight-recorder/internal/config"
+	"github.com/Zelalem-G/agent-flight-recorder/internal/match"
 	"github.com/Zelalem-G/agent-flight-recorder/internal/replay"
 	"github.com/Zelalem-G/agent-flight-recorder/internal/store"
 )
@@ -23,10 +24,11 @@ func cmdReplay(args []string, stdout io.Writer, logger *slog.Logger) error {
 	fset := flag.NewFlagSet("replay", flag.ContinueOnError)
 	ref := fset.String("session", "", "session to replay: an ID or a name from \"afr sessions\" (required)")
 	dbPath := fset.String("db", defaultDB, "SQLite database to read (never written)")
-	cfgPath := fset.String("config", "afr.yaml", "YAML config: only listen, redact and limits are used")
+	cfgPath := fset.String("config", "afr.yaml", "YAML config: only listen, redact, limits and match are used")
 	listen := fset.String("listen", "", "listen address (overrides the config file)")
 	timingFlag := fset.String("timing", "fast", "streamed responses: fast (whole body at once) or original (recorded chunk pacing)")
 	asJSON := fset.Bool("json", false, "print the end-of-run summary as JSON instead of text")
+	hide := fset.Bool("hide-values", false, "in miss reports, replace values with their length and a short hash (for public CI logs)")
 	if err := fset.Parse(args); err != nil {
 		return err
 	}
@@ -49,6 +51,11 @@ func cmdReplay(args []string, stdout io.Writer, logger *slog.Logger) error {
 		cfg.Listen = *listen
 	}
 
+	ignore, err := match.ParsePaths(cfg.Match.IgnoreRequestPaths)
+	if err != nil {
+		return err
+	}
+
 	st, err := openForReading(*dbPath)
 	if err != nil {
 		return err
@@ -65,6 +72,8 @@ func cmdReplay(args []string, stdout io.Writer, logger *slog.Logger) error {
 		SecretQueryParams:   cfg.Redact.QueryParams,
 		MaxRequestBodyBytes: cfg.Limits.MaxRequestBodyBytes,
 		Timing:              timing,
+		IgnoreRequestPaths:  ignore,
+		HideValues:          *hide,
 	})
 	if err != nil {
 		return err
@@ -82,6 +91,9 @@ func cmdReplay(args []string, stdout io.Writer, logger *slog.Logger) error {
 
 	logger.Info("the upstreams in the config are ignored in replay mode; no request is forwarded",
 		"routes", len(cfg.Routes))
+	if len(ignore) > 0 {
+		logger.Info("some request fields are ignored for matching", "match.ignore_request_paths", cfg.Match.IgnoreRequestPaths)
+	}
 	logger.Info("afr replay listening", "addr", ln.Addr().String(), "session_id", sess.ID, "session", sess.Name,
 		"replayable", h.Interactions(), "timing", timing, "skipped_incomplete", sess.Requests-h.Interactions(), "db", *dbPath)
 

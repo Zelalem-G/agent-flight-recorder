@@ -20,7 +20,9 @@ type ex struct {
 	truncated bool
 }
 
-func compareSessions(t *testing.T, a, b []ex) *Report {
+func compareSessions(t *testing.T, a, b []ex) *Report { return compareWith(t, a, b, Options{}) }
+
+func compareWith(t *testing.T, a, b []ex, opts Options) *Report {
 	t.Helper()
 	st, err := store.Open(filepath.Join(t.TempDir(), "afr.db"))
 	if err != nil {
@@ -47,7 +49,7 @@ func compareSessions(t *testing.T, a, b []ex) *Report {
 		}
 		return s
 	}
-	r, err := Sessions(ctx, st, add("a", a), add("b", b))
+	r, err := Sessions(ctx, st, add("a", a), add("b", b), opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,5 +141,52 @@ func TestTokensOnlyWhereKnownOnBothSides(t *testing.T) {
 	want := &TokenDeltas{Positions: 1, Input: Delta{1, 4, 3}, Output: Delta{2, 2, 0}, Total: Delta{3, 6, 3}}
 	if !reflect.DeepEqual(r.Deltas.Tokens, want) {
 		t.Errorf("%+v", r.Deltas.Tokens)
+	}
+}
+
+func TestIgnoredFieldsAreCounted(t *testing.T) {
+	paths := func(s ...string) match.Paths {
+		p, err := match.ParsePaths(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	a := []ex{{seq: 1, req: `{"rid":1,"q":1}`, resp: `{"id":1,"r":1}`}, {seq: 2, req: `{"q":2}`, resp: `{"id":2,"r":1}`}}
+	b := []ex{{seq: 1, req: `{"rid":2,"q":1}`, resp: `{"id":3,"r":1}`}, {seq: 2, req: `{"q":2}`, resp: `{"id":4,"r":2}`}}
+	r := compareWith(t, a, b, Options{IgnoreRequest: paths("rid"), IgnoreResponse: paths("id")})
+	if r.Requests.Count != 0 || r.Responses.Count != 1 || r.Responses.First[0].Seq != 2 || r.Ignored != (Ignored{Requests: 1, Responses: 2}) || r.Identical {
+		t.Errorf("%+v", r)
+	}
+	if d := r.Responses.First[0].Differences; len(d) != 1 || d[0].Path != "r" {
+		t.Errorf("%+v", d)
+	}
+	r = compareWith(t, a[:1], b[:1], Options{IgnoreRequest: paths("rid"), IgnoreResponse: paths("id")})
+	if !r.Identical || r.Ignored.Responses != 1 {
+		t.Errorf("only ignored fields differ, so the sessions match: %+v", r)
+	}
+	if r := compareWith(t, a[:1], b[:1], Options{}); r.Identical || r.Requests.Count != 1 || r.Ignored != (Ignored{}) {
+		t.Errorf("without lists everything counts: %+v", r)
+	}
+}
+
+// The defaults cover what was seen to differ between identical live calls,
+// and not the token counts or the answer.
+func TestDefaultIgnoredResponsePaths(t *testing.T) {
+	p, err := match.ParsePaths(DefaultIgnoreResponsePaths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, yes := range []string{"id", "created", "system_fingerprint", "usage.queue_time", "usage.total_time", "x_groq.id", "x_groq.seed",
+		"choices[0].message.tool_calls[1].id", "generationtime_ms"} {
+		if !p.Match(yes) {
+			t.Errorf("%s should be ignored", yes)
+		}
+	}
+	for _, no := range []string{"usage.total_tokens", "usage.prompt_tokens", "usage.completion_tokens", "usage", "model", "x_groq.usage",
+		"choices[0].message.content", "choices[0].message.tool_calls[0].function.arguments", "choices[0].finish_reason", "results[0].id"} {
+		if p.Match(no) {
+			t.Errorf("%s must not be ignored", no)
+		}
 	}
 }

@@ -16,6 +16,8 @@ import (
 	"text/tabwriter"
 
 	"github.com/Zelalem-G/agent-flight-recorder/internal/compare"
+	"github.com/Zelalem-G/agent-flight-recorder/internal/config"
+	"github.com/Zelalem-G/agent-flight-recorder/internal/match"
 	"github.com/Zelalem-G/agent-flight-recorder/internal/stats"
 	"github.com/Zelalem-G/agent-flight-recorder/internal/store"
 )
@@ -221,6 +223,8 @@ func cmdDiff(args []string, stdout, stderr io.Writer) int {
 
 func diffSessions(args []string, stdout io.Writer) (identical bool, err error) {
 	fset := flag.NewFlagSet("diff", flag.ContinueOnError)
+	cfgPath := fset.String("config", "", "YAML config: only the match and diff ignore paths are used (default afr.yaml, if it exists)")
+	noIgnore := fset.Bool("no-ignore", false, "show every difference, also in fields that change on every call")
 	dbPath := fset.String("db", defaultDB, "SQLite database to read (never written)")
 	asJSON := fset.Bool("json", false, "print JSON instead of text")
 	fset.Usage = func() {
@@ -230,6 +234,10 @@ func diffSessions(args []string, stdout io.Writer) (identical bool, err error) {
 		fset.PrintDefaults()
 	}
 	pos, err := parseInterspersed(fset, args)
+	if err != nil {
+		return false, err
+	}
+	opts, err := ignoreOptions(*cfgPath, *noIgnore)
 	if err != nil {
 		return false, err
 	}
@@ -250,7 +258,7 @@ func diffSessions(args []string, stdout io.Writer) (identical bool, err error) {
 	if err != nil {
 		return false, err
 	}
-	r, err := compare.Sessions(ctx, st, a, b)
+	r, err := compare.Sessions(ctx, st, a, b, opts)
 	if err != nil {
 		return false, err
 	}
@@ -258,6 +266,30 @@ func diffSessions(args []string, stdout io.Writer) (identical bool, err error) {
 		return r.Identical, printJSON(stdout, r)
 	}
 	return r.Identical, printDiff(stdout, r)
+}
+
+// ignoreOptions builds the ignore lists: the built-in response paths plus
+// the config's. Without -config, a missing afr.yaml is fine.
+func ignoreOptions(cfgPath string, noIgnore bool) (opts compare.Options, err error) {
+	if noIgnore {
+		return opts, nil
+	}
+	cfg := &config.Config{}
+	if cfgPath == "" {
+		if _, err := os.Stat(defaultConfig); err == nil {
+			cfgPath = defaultConfig
+		}
+	}
+	if cfgPath != "" {
+		if cfg, err = config.Load(cfgPath); err != nil {
+			return opts, err
+		}
+	}
+	if opts.IgnoreRequest, err = match.ParsePaths(cfg.Match.IgnoreRequestPaths); err != nil {
+		return opts, err
+	}
+	opts.IgnoreResponse, err = match.ParsePaths(slices.Concat(compare.DefaultIgnoreResponsePaths, cfg.Diff.IgnoreResponsePaths))
+	return opts, err
 }
 
 func printDiff(w io.Writer, r *compare.Report) error {
@@ -288,7 +320,11 @@ func printDiff(w io.Writer, r *compare.Report) error {
 	}
 
 	if r.Identical {
-		fmt.Fprintln(w, "\nThe sessions are identical: same requests, same responses.")
+		if r.Ignored == (compare.Ignored{}) {
+			fmt.Fprintln(w, "\nThe sessions are identical: same requests, same responses.")
+		} else {
+			fmt.Fprintln(w, "\nThe sessions match: only ignored fields differ.")
+		}
 	}
 	if p := r.Requests.First; p != nil {
 		fmt.Fprintf(w, "\nFirst different request: seq %d (requests differ at %d of %d shared positions)\n", p.Seq, r.Requests.Count, r.Positions)
@@ -306,6 +342,11 @@ func printDiff(w io.Writer, r *compare.Report) error {
 			fmt.Fprintf(w, "  seq %d\n", p.Seq)
 			printPosition(w, "    ", p)
 		}
+	}
+
+	if n := r.Ignored; n != (compare.Ignored{}) {
+		fmt.Fprintf(w, "\n%s ignored in responses, %d in requests (-no-ignore shows them).\n",
+			volatileFields(n.Responses), n.Requests)
 	}
 
 	fmt.Fprintln(w)
@@ -330,6 +371,13 @@ func printDiff(w io.Writer, r *compare.Report) error {
 		fmt.Fprintf(w, "Tokens cover the %d of %d shared positions where both responses report usage.\n", t.Positions, r.Positions)
 	}
 	return nil
+}
+
+func volatileFields(n int) string {
+	if n == 1 {
+		return "1 volatile field"
+	}
+	return fmt.Sprintf("%d volatile fields", n)
 }
 
 func printPosition(w io.Writer, indent string, p compare.Position) {

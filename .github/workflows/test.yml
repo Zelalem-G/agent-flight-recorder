@@ -17,6 +17,15 @@ jobs:
         with:
           go-version-file: go.mod
 
+      # For the end-to-end test of examples/agent-python. No secrets needed:
+      # it runs against the mock LLM and a fake weather API.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: install the demo agent's requirements
+        run: python -m pip install -r examples/agent-python/requirements.txt
+
       - name: gofmt
         run: |
           unformatted="$(gofmt -l .)"
@@ -31,6 +40,8 @@ jobs:
 
       - name: go test (race detector)
         run: go test -race ./...
+        env:
+          AFR_REQUIRE_PYTHON: "1" # fail, rather than skip, if Python is missing
 
       - name: replay claim race (repeated)
         run: go test -race -run 'Concurrent' -count=20 ./internal/replay/

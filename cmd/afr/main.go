@@ -29,7 +29,10 @@ import (
 	"github.com/Zelalem-G/agent-flight-recorder/internal/store"
 )
 
-const defaultDB = "afr.db"
+const (
+	defaultDB     = "afr.db"
+	defaultConfig = "afr.yaml"
+)
 
 // version is overridden at build time with -ldflags "-X main.version=...".
 var version = "0.1.0-dev"

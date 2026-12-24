@@ -327,7 +327,11 @@ func (o Options) render(v any, at int) string {
 	total := utf8.RuneCountInString(s)
 	if o.HideValues {
 		sum := sha256.Sum256([]byte(s))
-		return fmt.Sprintf("[%d characters, sha256 %x]", total, sum[:6])
+		unit := "characters"
+		if total == 1 {
+			unit = "character"
+		}
+		return fmt.Sprintf("[%d %s, sha256 %x]", total, unit, sum[:6])
 	}
 	if total <= maxValue {
 		if isString {

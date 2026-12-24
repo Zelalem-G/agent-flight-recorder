@@ -150,3 +150,20 @@ func TestParseRejectsBadRedactAndLimits(t *testing.T) {
 		})
 	}
 }
+
+func TestIgnorePaths(t *testing.T) {
+	route := "routes:\n  - {name: a, prefix: /a, upstream: http://x}\n"
+	cfg, err := Parse([]byte(route + "diff:\n  ignore_response_paths: ['data[*].ts']\nmatch:\n  ignore_request_paths: [metadata.request_id]\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Diff.IgnoreResponsePaths) != 1 || len(cfg.Match.IgnoreRequestPaths) != 1 {
+		t.Errorf("%+v", cfg)
+	}
+	for _, key := range []string{"diff:\n  ignore_response_paths", "match:\n  ignore_request_paths"} {
+		_, err := Parse([]byte(route + key + ": ['a..b']\n"))
+		if err == nil || !strings.Contains(err.Error(), "a..b") || !strings.Contains(err.Error(), strings.TrimSpace(strings.Split(key, "\n")[1])) {
+			t.Errorf("%s: %v", key, err)
+		}
+	}
+}

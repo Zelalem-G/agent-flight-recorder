@@ -12,6 +12,9 @@
 // are deterministic: the same request body always yields the same reply and
 // IDs, which makes recordings easy to compare. Using the model name
 // "mock-error" makes the server return a 500, to exercise error paths.
+//
+// A chat request with tools runs the whole agent loop: a user message gets a
+// call to the first tool, and a tool result gets an answer that quotes it.
 package mock
 
 import (
@@ -74,6 +77,9 @@ type chatRequest struct {
 	Model    string        `json:"model"`
 	Messages []chatMessage `json:"messages"`
 	Stream   bool          `json:"stream"`
+
+	Tools      []tool          `json:"tools"`
+	ToolChoice json.RawMessage `json:"tool_choice"`
 }
 
 type chatMessage struct {
@@ -103,7 +109,23 @@ func (s *Server) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	reply := replyFor(prompt)
+	if last := req.Messages[len(req.Messages)-1]; last.Role == "tool" {
+		prompt = contentText(last.Content)
+		reply = "This is a mock answer based on the tool result: " + prompt
+	}
 	id := "chatcmpl-" + shortHash(body)
+
+	// The turn is either a text reply or one call to the first tool.
+	message := map[string]any{"role": "assistant", "content": reply}
+	finish := "stop"
+	var call map[string]any
+	if req.wantsToolCall() {
+		reply = argumentsFor(req.Tools[0].Function.Parameters)
+		call = map[string]any{"id": "call_" + shortHash(body), "type": "function",
+			"function": map[string]string{"name": req.Tools[0].Function.Name, "arguments": reply}}
+		message = map[string]any{"role": "assistant", "content": nil, "tool_calls": []any{call}}
+		finish = "tool_calls"
+	}
 	usage := map[string]int{
 		"prompt_tokens":     countTokens(prompt),
 		"completion_tokens": countTokens(reply),
@@ -118,8 +140,8 @@ func (s *Server) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			"model":   req.Model,
 			"choices": []map[string]any{{
 				"index":         0,
-				"message":       map[string]string{"role": "assistant", "content": reply},
-				"finish_reason": "stop",
+				"message":       message,
+				"finish_reason": finish,
 			}},
 			"usage": usage,
 		})
@@ -136,14 +158,25 @@ func (s *Server) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			"choices": []map[string]any{{"index": 0, "delta": delta, "finish_reason": finish}},
 		}
 	}
-	sse.data(chunk(map[string]any{"role": "assistant", "content": ""}, nil))
+	// A tool call streams its ID and name first, then its arguments in pieces.
+	first := map[string]any{"role": "assistant", "content": ""}
+	delta := func(piece string) map[string]any { return map[string]any{"content": piece} }
+	if call != nil {
+		first = map[string]any{"role": "assistant", "content": nil, "tool_calls": []any{map[string]any{
+			"index": 0, "id": call["id"], "type": "function",
+			"function": map[string]string{"name": req.Tools[0].Function.Name, "arguments": ""}}}}
+		delta = func(piece string) map[string]any {
+			return map[string]any{"tool_calls": []any{map[string]any{"index": 0, "function": map[string]string{"arguments": piece}}}}
+		}
+	}
+	sse.data(chunk(first, nil))
 	for _, piece := range splitWords(reply) {
 		if !sse.pause(r) {
 			return
 		}
-		sse.data(chunk(map[string]any{"content": piece}, nil))
+		sse.data(chunk(delta(piece), nil))
 	}
-	sse.data(chunk(map[string]any{}, "stop"))
+	sse.data(chunk(map[string]any{}, finish))
 	sse.raw("data: [DONE]\n\n")
 }
 
@@ -264,17 +297,17 @@ func contentText(raw json.RawMessage) string {
 }
 
 // splitWords splits s into chunks that concatenate back to s exactly
-// (each word keeps its leading space).
+// (each word keeps the space before it).
 func splitWords(s string) []string {
-	words := strings.Fields(s)
-	out := make([]string, len(words))
-	for i, w := range words {
-		if i > 0 {
-			w = " " + w
+	var out []string
+	start := 0
+	for i := 1; i < len(s); i++ {
+		if s[i] == ' ' && s[i-1] != ' ' {
+			out = append(out, s[start:i])
+			start = i
 		}
-		out[i] = w
 	}
-	return out
+	return append(out, s[start:])
 }
 
 func countTokens(s string) int { return len(strings.Fields(s)) }

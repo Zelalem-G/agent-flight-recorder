@@ -6,9 +6,35 @@ import (
 	"context"
 
 	"github.com/Zelalem-G/agent-flight-recorder/internal/diff"
+	"github.com/Zelalem-G/agent-flight-recorder/internal/match"
 	"github.com/Zelalem-G/agent-flight-recorder/internal/stats"
 	"github.com/Zelalem-G/agent-flight-recorder/internal/store"
 )
+
+// DefaultIgnoreResponsePaths are fields that providers fill with a new value
+// on every call. The list was made by diffing identical live calls to Groq
+// and Open-Meteo. Token counts vary too, but they mean something, so they
+// are not on it.
+var DefaultIgnoreResponsePaths = []string{
+	"id",
+	"created",
+	"system_fingerprint", // which backend answered
+	"usage.queue_time",
+	"usage.prompt_time",
+	"usage.completion_time",
+	"usage.total_time",
+	"x_groq.id",
+	"x_groq.seed",
+	"choices[*].message.tool_calls[*].id",
+	"generationtime_ms", // Open-Meteo
+}
+
+// Options says which JSON paths do not count as differences. They are still
+// counted in Report.Ignored.
+type Options struct {
+	IgnoreRequest  match.Paths // the list replay uses for matching
+	IgnoreResponse match.Paths
+}
 
 // maxResponses is how many differing responses are shown field by field.
 const maxResponses = 3
@@ -30,7 +56,16 @@ type Report struct {
 
 	Requests  RequestDifferences  `json:"request_differences"`
 	Responses ResponseDifferences `json:"response_differences"` // only where the requests match
+	Ignored   Ignored             `json:"ignored_differences"`
 	Deltas    Deltas              `json:"deltas"`
+
+	opts Options
+}
+
+// Ignored counts the differences left out because their path is on a list.
+type Ignored struct {
+	Requests  int `json:"requests"`
+	Responses int `json:"responses"`
 }
 
 // Side is one of the two sessions.
@@ -94,8 +129,8 @@ func (d *Delta) add(a, b int64) {
 }
 
 // Sessions compares two sessions from the same database.
-func Sessions(ctx context.Context, st *store.Store, a, b *store.Session) (*Report, error) {
-	r := &Report{MissingInA: []int{}, MissingInB: []int{}, Responses: ResponseDifferences{First: []Position{}}}
+func Sessions(ctx context.Context, st *store.Store, a, b *store.Session, opts Options) (*Report, error) {
+	r := &Report{opts: opts, MissingInA: []int{}, MissingInB: []int{}, Responses: ResponseDifferences{First: []Position{}}}
 	var idsA, idsB map[int]int64
 	var err error
 	if r.A, idsA, err = side(ctx, st, a); err != nil {
@@ -180,10 +215,16 @@ func (r *Report) position(ctx context.Context, st *store.Store, seq int, idA, id
 	// An empty fingerprint means the request body was cut at the recording
 	// limit. It never matches anything, not even another empty one.
 	cut := a.Fingerprint == "" || b.Fingerprint == ""
+	var ds []diff.Difference
 	if cut || a.Fingerprint != b.Fingerprint {
+		var ignored int
+		ds, ignored = diff.Ignore(diff.Requests(request(a), request(b)), diff.PartBody, r.opts.IgnoreRequest)
+		r.Ignored.Requests += ignored
+	}
+	if cut || r.fingerprint(a) != r.fingerprint(b) {
 		r.Requests.Count++
 		if r.Requests.First == nil {
-			p := &Position{Seq: seq, Differences: list(diff.Requests(request(a), request(b)))}
+			p := &Position{Seq: seq, Differences: list(ds)}
 			if cut {
 				p.Note = "a request body was cut at the recording limit, so these requests cannot be shown to be the same"
 			}
@@ -191,13 +232,23 @@ func (r *Report) position(ctx context.Context, st *store.Store, seq int, idA, id
 		}
 		return nil
 	}
-	if d := diff.Responses(response(a), response(b)); len(d) > 0 {
+	d, ignored := diff.Ignore(diff.Responses(response(a), response(b)), diff.PartBody, r.opts.IgnoreResponse)
+	r.Ignored.Responses += ignored
+	if len(d) > 0 {
 		r.Responses.Count++
 		if len(r.Responses.First) < maxResponses {
 			r.Responses.First = append(r.Responses.First, Position{Seq: seq, Differences: d})
 		}
 	}
 	return nil
+}
+
+// fingerprint is the match key replay would use with the same ignore list.
+func (r *Report) fingerprint(ix *store.Interaction) string {
+	if len(r.opts.IgnoreRequest) == 0 {
+		return ix.Fingerprint
+	}
+	return match.Fingerprint(ix.Method, ix.Path, ix.Query, r.opts.IgnoreRequest.Strip(ix.RequestBody))
 }
 
 func list(d []diff.Difference) []diff.Difference {

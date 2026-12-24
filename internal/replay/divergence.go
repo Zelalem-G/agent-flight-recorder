@@ -37,6 +37,8 @@ type Divergence struct {
 	NearestSeq      int               `json:"nearest_seq,omitempty"`
 	DifferenceCount int               `json:"difference_count"`
 	Differences     []diff.Difference `json:"differences"` // old is recorded, new is received
+	// Ignored counts the differences left out by match.ignore_request_paths.
+	Ignored int `json:"ignored,omitempty"`
 
 	headline string // one sentence, without values
 }
@@ -135,9 +137,11 @@ func (h *Handler) explain(ctx context.Context, got diff.Request) (Divergence, er
 		if err != nil {
 			return Divergence{}, err
 		}
-		diffs := diff.Requests(diff.Request{Method: got.Method, Path: got.Path, Query: query, Body: body}, got)
+		diffs, ignored := diff.Ignore(
+			h.differ.Requests(diff.Request{Method: got.Method, Path: got.Path, Query: query, Body: body}, got),
+			diff.PartBody, h.ignore)
 		if d.NearestSeq == 0 || nearer(diffs, seq, best, d.NearestSeq) {
-			best, d.NearestSeq = diffs, seq
+			best, d.NearestSeq, d.Ignored = diffs, seq, ignored
 		}
 	}
 	for i := range best {
@@ -154,6 +158,9 @@ func (h *Handler) explain(ctx context.Context, got diff.Request) (Divergence, er
 	d.headline = fmt.Sprintf("No recording in session %d matches %s %s; the nearest of %s is seq %d, with %s",
 		h.sessionID, got.Method, got.Path, plural(cands.Total, "candidate", "candidates"), d.NearestSeq,
 		plural(len(best), "difference", "differences"))
+	if d.Ignored > 0 {
+		d.headline += fmt.Sprintf(" (%d ignored)", d.Ignored)
+	}
 	if d.Compared < d.Candidates {
 		d.headline += fmt.Sprintf(" (compared only the %d of %d candidates closest in body length)", d.Compared, d.Candidates)
 	}
