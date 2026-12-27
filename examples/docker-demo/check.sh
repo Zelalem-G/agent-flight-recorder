@@ -13,7 +13,12 @@ finish() {
   exit "$code"
 }
 trap finish EXIT
+if [ -n "${GITHUB_ACTIONS:-}" ]; then
+  trap 'echo "::error::check.sh, line $LINENO: $BASH_COMMAND"' ERR # shown on the run's page
+fi
 docker compose down -v
+# On its own, because "run" prints the build to the same place as the agent's answer.
+docker compose build
 docker volume ls -q | sort > "$out/volumes"
 
 echo "== record"
