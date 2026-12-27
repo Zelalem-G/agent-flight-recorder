@@ -4,8 +4,8 @@
 [![Go version](https://img.shields.io/github/go-mod/go-version/Zelalem-G/agent-flight-recorder)](go.mod)
 [![licence: MIT](https://img.shields.io/badge/licence-MIT-blue)](LICENSE)
 
-**A proxy that records the traffic between an AI agent and its APIs, replays it offline, and when the agent's
-behaviour changes, tells you which JSON field changed.**
+**A testing tool for AI agents. It is a proxy that records the traffic between an agent and its APIs once, then
+replays it offline. When the agent's behaviour changes, it tells you which JSON field changed.**
 
 <p align="center">
   <img src="docs/media/divergence.gif" width="800" alt="Animation of a replay with the API switched off. The agent asks &quot;What is the weather in Tokyo?&quot;. AFR answers 404 and names the field that differs: messages[0].content changed, recorded &quot;What is the weather in Paris?&quot;, received &quot;What is the weather in Tokyo?&quot;.">
