@@ -7,6 +7,14 @@
 **A proxy that records the traffic between an AI agent and its APIs, replays it offline, and when the agent's
 behaviour changes, tells you which JSON field changed.**
 
+<p align="center">
+  <img src="docs/media/divergence.gif" width="800" alt="Animation of a replay with the API switched off. The agent asks &quot;What is the weather in Tokyo?&quot;. AFR answers 404 and names the field that differs: messages[0].content changed, recorded &quot;What is the weather in Paris?&quot;, received &quot;What is the weather in Tokyo?&quot;.">
+</p>
+
+The full demo: record, replay, and a changed prompt (an animated re-creation of real output).
+
+https://github.com/user-attachments/assets/ba6d9059-6445-4a40-8355-1d67afaf71f6
+
 | | Live | Replay |
 |---|---|---|
 | Time to answer, [real agent](#a-real-agent-recorded-once-and-replayed-for-free) | 5.48 to 6.48 s (2 runs) | 0.51 to 0.80 s (5 runs) |
@@ -21,15 +29,21 @@ Added to each request, median of 5 runs (range): **0.16 ms** (0.14 to 0.23) when
 
 ## Quick start
 
+**Install** it in one of three ways:
+
+- **Go 1.26+:** `go install github.com/Zelalem-G/agent-flight-recorder/cmd/afr@latest`
+- **Docker:** `docker pull ghcr.io/zelalem-g/agent-flight-recorder:latest`, then [record and replay](docs/docker.md), or try the
+  [offline Compose demo](examples/docker-demo)
+- **A binary:** from the [Releases page](https://github.com/Zelalem-G/agent-flight-recorder/releases/latest)
+
 ```sh
-# 1. Install (needs Go 1.26+), and get a config with routes for OpenAI, Anthropic, Groq and a local mock
-go install github.com/Zelalem-G/agent-flight-recorder/cmd/afr@latest
+# 1. Get a config with routes for OpenAI, Anthropic, Groq and a local mock
 curl -fo afr.yaml https://raw.githubusercontent.com/Zelalem-G/agent-flight-recorder/main/afr.example.yaml
 
 # 2. Record: run your agent against the proxy, then press Ctrl+C
 afr record -session demo
 
-# 3. Replay: run the same agent again. No network, no key, no cost, the same answers
+# 3. Replay: run the same agent again, and get the same answers
 afr replay -session demo
 ```
 
@@ -42,12 +56,11 @@ In Windows PowerShell, write `curl.exe` instead of `curl`. Point the agent at AF
 | Anything else over HTTP | [add a route](docs/configuration.md) |
 
 No API key? `afr mock` is a fake LLM on your machine: follow the [two-minute walkthrough](docs/mock.md).
-Have Docker? The [Compose demo](examples/docker-demo) records an agent, then replays it with no internet access.
 
 > [!WARNING]
 > Recordings contain your prompts and the API's responses. Treat `.db` files like logs that may hold sensitive
-> data. This repository's `.gitignore` excludes them for that reason; add `*.db` to yours. API keys in headers
-> are never saved. [What is stored](SECURITY.md#what-a-recording-contains).
+> data, and add `*.db` to your `.gitignore`. API keys in headers are never saved.
+> [What is stored](SECURITY.md#what-a-recording-contains).
 
 ## A real agent, recorded once and replayed for free
 
@@ -125,9 +138,8 @@ Record and replay is not a new idea. These are good tools, and one of them may s
 
 What AFR puts together:
 
-- **The divergence report.** A miss names the nearest recording and the exact fields that differ, with both values,
-  inside the error your agent already prints.
-- **`afr diff`** compares two runs field by field, and leaves out what is new on every call, such as IDs and timings.
+- **The divergence report** reaches you inside the error your agent already prints.
+- **`afr diff`** compares two whole runs, not only a request with its recording.
 - **Streams keep their pace.** Every chunk is stored with its time; replay is instant, or as it was live.
 - **Repeated requests stay in order.** The 2nd identical request gets the 2nd recording, and none is served twice,
   also when requests arrive at the same time. CI tests this with Go's race detector.
@@ -141,7 +153,7 @@ does not do.
 - [Configuration](docs/configuration.md): routes, redaction, limits, fields to ignore
 - [Recordings](docs/recordings.md): what is stored, and how to look at it
 - [Mock LLM](docs/mock.md): a walkthrough without an API key
-- [Docker](docs/docker.md), with a [Compose demo](examples/docker-demo)
+- [Docker](docs/docker.md)
 - [Benchmarks](docs/benchmarks.md), [demo script](docs/demo-script.md)
 - [Contributing](CONTRIBUTING.md), [security](SECURITY.md)
 
