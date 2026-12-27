@@ -66,3 +66,6 @@ jobs:
           docker stop rec
           docker logs rec
           docker run --rm -v afr-data:/data afr sessions | grep ci
+
+      - name: the Compose demo records, then replays without internet access
+        run: ./examples/docker-demo/check.sh

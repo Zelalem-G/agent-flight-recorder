@@ -1,6 +1,6 @@
 # Agent Flight Recorder (AFR)
 
-Go proxy: records agent <-> API traffic to SQLite (`afr record`), serves it back offline (`afr replay`). Public GitHub repo.
+Go proxy: records agent <-> API traffic to SQLite (`afr record`), serves it back offline (`afr replay`).
 
 ## Status
 
@@ -11,7 +11,7 @@ One milestone per branch (`feat/cN-<topic>`), merged to `main` when done. Commit
 | C0-C4 | Proxy, mock, recording, `afr sessions`, strict replay, chunk timing | Done |
 | C5 | Divergence report, `afr stats`, `afr diff` | Done |
 | C6 | Python demo agent, ignore paths, `-hide-values`, mock tools | Done |
-| C7 | Launch: benchmarks, releases, Docker, docs | Done (`feat/c7-launch`) |
+| C7 | Launch: benchmarks, releases, Docker, docs, Compose demo | Done |
 | Later | Read-only REST API | Planned |
 
 ## Commands
@@ -23,7 +23,7 @@ go test ./... && go vet ./... && gofmt -l .   # gofmt must print nothing; CI add
 
 ## Layout
 
-`cmd/afr/` is the CLI (stdlib `flag`; `serve()` is shared). `internal/`: `config`, `redact` (secret lists), `match` (fingerprint), `proxy` (record), `replay`, `store` (SQLite), `mock` (mock LLM), `diff` (the only diff engine), `stats`, `compare` (two sessions). `tools/loadtest`: benchmark harness. `docs/`: the reference; the README is only a landing page.
+`cmd/afr/` is the CLI (stdlib `flag`; `serve()` is shared). `internal/`: `config`, `redact` (secret lists), `match` (fingerprint), `proxy` (record), `replay`, `store` (SQLite), `mock` (mock LLM), `diff` (the only diff engine), `stats`, `compare` (two sessions). `tools/loadtest`: benchmarks. `docs/`: the reference; the README is a landing page.
 
 ## Binding decisions
 
@@ -68,9 +68,9 @@ go test ./... && go vet ./... && gofmt -l .   # gofmt must print nothing; CI add
 
 ## Releasing (C7)
 
-- The user tags; never create a tag or release. Tag a green `main` (`git tag -a vX.Y.Z -m vX.Y.Z`) and push the tag: `release.yml` tests, cross-compiles, publishes with `checksums.txt`. A `-` makes a pre-release. Never move a pushed tag (the Go proxy caches it).
+- The user tags; never create a tag or release. Tag a green `main` (`git tag -a vX.Y.Z -m vX.Y.Z`) and push the tag: `release.yml` tests, then publishes binaries, checksums and the image. A `-` makes a pre-release. Never move a pushed tag (the Go proxy caches it).
 - Version: `-X main.version/commit/date`. Plain build = `dev`; `go install @vX` reads the build info.
-- Docker: no local Docker; CI job `docker` builds and smoke-tests the image, unpublished.
+- Docker: `release.yml` pushes `ghcr.io/zelalem-g/agent-flight-recorder` (amd64, arm64); `latest` only without `-`. CI runs `examples/docker-demo/check.sh` (offline replay). Demo images: `afr-demo-*`; `afr` is the user's own.
 - Published numbers: `go run ./tools/loadtest`, medians with ranges, rounded against AFR. A recording is saved just after the client has its answer, so measure back to back.
 - README commands must have been run; `docs/comparison.md` claims need a source.
 

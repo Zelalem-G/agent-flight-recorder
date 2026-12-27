@@ -42,6 +42,7 @@ In Windows PowerShell, write `curl.exe` instead of `curl`. Point the agent at AF
 | Anything else over HTTP | [add a route](docs/configuration.md) |
 
 No API key? `afr mock` is a fake LLM on your machine: follow the [two-minute walkthrough](docs/mock.md).
+Have Docker? The [Compose demo](examples/docker-demo) records an agent, then replays it with no internet access.
 
 > [!WARNING]
 > Recordings contain your prompts and the API's responses. Treat `.db` files like logs that may hold sensitive
@@ -140,7 +141,8 @@ does not do.
 - [Configuration](docs/configuration.md): routes, redaction, limits, fields to ignore
 - [Recordings](docs/recordings.md): what is stored, and how to look at it
 - [Mock LLM](docs/mock.md): a walkthrough without an API key
-- [Docker](docs/docker.md), [benchmarks](docs/benchmarks.md), [demo script](docs/demo-script.md)
+- [Docker](docs/docker.md), with a [Compose demo](examples/docker-demo)
+- [Benchmarks](docs/benchmarks.md), [demo script](docs/demo-script.md)
 - [Contributing](CONTRIBUTING.md), [security](SECURITY.md)
 
 **In CI on a public repository**, use `afr replay -hide-values`. A miss prints the prompt fields that changed, and

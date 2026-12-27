@@ -1,0 +1,77 @@
+# Records the Python agent against fake APIs, then replays it on a network
+# without internet access. The commands are in README.md.
+
+# Goes in front of every container, network and volume name, so that the demo
+# cannot collide with anything else of yours.
+name: afr-demo
+
+# Two images, used by six services. "&afr" names a block and "<<: *afr" pastes
+# it in, so each image is described once. Compose ignores keys that start with x-.
+x-afr: &afr
+  image: afr-demo-afr # not "afr": Compose would silently use an older image of yours with that name
+  build: ../..
+
+x-agent: &agent
+  image: afr-demo-agent
+  build: ../agent-python
+
+services:
+  # ---- Recording: everything here is on Compose's default network ----
+
+  # Stands in for the LLM API. The other containers reach it as http://mock:9090.
+  mock:
+    <<: *afr
+    command: mock -addr 0.0.0.0:9090 # all interfaces, or only this container could connect
+    # The image declares /data as a volume. Unless we put something there, Docker
+    # makes a nameless volume, and "docker compose down" leaves it behind.
+    tmpfs: /data
+
+  # Stands in for the weather APIs. It borrows the agent's image, because that
+  # one has Python, and runs a different script.
+  weather:
+    <<: *agent
+    entrypoint: ["python", "/fake_weather.py"]
+    init: true # a tiny first process that passes on "stop"; without it, stopping takes 10 seconds
+    volumes:
+      - ./fake_weather.py:/fake_weather.py:ro # one file from this folder, read-only
+
+  record:
+    <<: *afr
+    command: record -config /etc/afr.yaml -session demo
+    volumes:
+      - afr-data:/data # the database: it must outlive this container, for replay
+      - ./demo.yaml:/etc/afr.yaml:ro
+    depends_on: [mock, weather] # starting record starts these two first
+
+  agent:
+    <<: *agent
+    environment:
+      AFR_URL: http://record:8080 # the only thing that changes for the agent
+    depends_on: [record]
+
+  # ---- Replaying: no mock, no weather, no internet ----
+
+  replay:
+    <<: *afr
+    command: replay -config /etc/afr.yaml -session demo
+    networks: [offline] # instead of the default network, not as well as
+    volumes:
+      - afr-data:/data # what record saved
+      - ./demo.yaml:/etc/afr.yaml:ro
+
+  agent-offline:
+    <<: *agent
+    environment:
+      AFR_URL: http://replay:8080
+    networks: [offline]
+    depends_on: [replay]
+
+networks:
+  # "internal" means that Docker gives this network no way out. Its containers
+  # reach each other and nothing else.
+  offline:
+    internal: true
+
+volumes:
+  # Managed by Docker. "docker compose down" keeps it, "down -v" deletes it.
+  afr-data:

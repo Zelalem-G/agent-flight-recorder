@@ -1,0 +1,16 @@
+# AFR's config for the demo. In the upstreams, "mock" and "weather" are the
+# service names in compose.yaml: Compose makes each one a host name.
+listen: 0.0.0.0:8080 # 127.0.0.1 would be reachable only inside AFR's own container
+
+routes:
+  - name: groq
+    prefix: /groq
+    upstream: http://mock:9090
+
+  - name: geocoding
+    prefix: /geocoding
+    upstream: http://weather:9091
+
+  - name: weather
+    prefix: /weather
+    upstream: http://weather:9091

@@ -1,5 +1,6 @@
-# Runs only when a version tag is pushed: tests, cross-compiles, and attaches
-# the binaries and their checksums to a GitHub Release.
+# Runs only when a version tag is pushed. After the tests, one job attaches the
+# binaries and their checksums to a GitHub Release, and another pushes the
+# Docker image to ghcr.io.
 name: release
 
 on:
@@ -7,10 +8,10 @@ on:
     tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
 
 permissions:
-  contents: write # to create the release
+  contents: read
 
 jobs:
-  release:
+  test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -21,6 +22,18 @@ jobs:
 
       - name: go test
         run: go test ./...
+
+  release:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # to create the release
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
 
       - name: build
         env:
@@ -46,3 +59,34 @@ jobs:
           pre=""
           case "$GITHUB_REF_NAME" in *-*) pre=--prerelease ;; esac
           gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --generate-notes --title "afr $GITHUB_REF_NAME" $pre
+
+  image:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write # to push the image
+    env:
+      IMAGE: ghcr.io/zelalem-g/agent-flight-recorder
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: log in to ghcr.io
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      # The default builder cannot build for two platforms at once.
+      - name: create a builder
+        run: docker buildx create --use
+
+      # "latest" moves only for real releases, not for a tag like v0.2.0-rc.1.
+      - name: build and push
+        run: |
+          tags=(-t "$IMAGE:$GITHUB_REF_NAME")
+          case "$GITHUB_REF_NAME" in *-*) ;; *) tags+=(-t "$IMAGE:latest") ;; esac
+          docker buildx build --push --platform linux/amd64,linux/arm64 "${tags[@]}" \
+            --build-arg VERSION="$GITHUB_REF_NAME" --build-arg COMMIT="$GITHUB_SHA" \
+            --build-arg DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)" .
+          docker buildx imagetools inspect "$IMAGE:$GITHUB_REF_NAME"
+          docker run --rm "$IMAGE:$GITHUB_REF_NAME" version
